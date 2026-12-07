@@ -165,6 +165,12 @@ func TestValidate(t *testing.T) {
 		{name: "повтор поля в типе", mutate: func(cfg *Config) {
 			cfg.Projects[0].IssueTypes[0].Fields = []string{"priority", "priority"}
 		}, wantErr: ErrDuplicateField},
+		{name: "summary в полях типа не допускается", mutate: func(cfg *Config) {
+			cfg.Projects[0].IssueTypes[0].Fields = []string{"priority", SummaryField}
+		}, wantErr: ErrUnknownField},
+		{name: "поле с kind date допустимо", mutate: func(cfg *Config) {
+			cfg.Fields["due_date"] = Field{Jira: "duedate", Kind: KindDate}
+		}},
 		{name: "неизвестный kind", mutate: func(cfg *Config) { cfg.Fields["labels"] = Field{Jira: "labels", Kind: "list"} }, wantErr: ErrFieldKind},
 		{name: "jira пуст", mutate: func(cfg *Config) { cfg.Fields["labels"] = Field{Kind: KindLabels} }, wantErr: ErrFieldJira},
 		{name: "jira = issuelinks", mutate: func(cfg *Config) { cfg.Fields["links"] = Field{Jira: "issuelinks", Kind: KindNames} }, wantErr: ErrFieldJira},
@@ -254,6 +260,19 @@ func TestValidate(t *testing.T) {
 		{name: "только update_issue, required у поля не мешает", mutate: withUpdateIssueOnly(func(cfg *Config) {
 			cfg.Fields["epic_link"] = Field{Jira: "customfield_10201", Kind: KindIssueKey, Required: true}
 		})},
+		{name: "summary в update_fields допустим без объявления в fields", mutate: withUpdateIssue(func(cfg *Config) {
+			cfg.Projects[0].UpdateFields = []string{SummaryField, "epic_link"}
+		})},
+		{name: "только update_issue, только summary без раздела fields", mutate: withUpdateIssueOnly(func(cfg *Config) {
+			cfg.Fields = nil
+			cfg.Projects[0].UpdateFields = []string{SummaryField}
+		})},
+		{name: "повтор summary в update_fields", mutate: withUpdateIssue(func(cfg *Config) {
+			cfg.Projects[0].UpdateFields = []string{SummaryField, SummaryField}
+		}), wantErr: ErrDuplicateField},
+		{name: "update_fields с summary без update_issue", mutate: func(cfg *Config) {
+			cfg.Projects[0].UpdateFields = []string{SummaryField}
+		}, wantErr: ErrUpdateIssueFields},
 		{name: "update_issue без update_fields", mutate: withUpdateIssue(func(cfg *Config) { cfg.Projects[0].UpdateFields = nil }), wantErr: ErrUpdateIssueFields},
 		{name: "update_issue с пустым update_fields", mutate: withUpdateIssue(func(cfg *Config) { cfg.Projects[0].UpdateFields = []string{} }), wantErr: ErrUpdateIssueFields},
 		{name: "update_fields без update_issue", mutate: func(cfg *Config) { cfg.Projects[0].UpdateFields = []string{"epic_link"} }, wantErr: ErrUpdateIssueFields},
@@ -467,6 +486,27 @@ projects:
 				Projects:     []Project{{Key: "PROJ", UpdateFields: []string{"epic_link"}}, {Key: "OTHER"}},
 			},
 		},
+		{
+			name: "только update_issue: встроенный summary и поле kind date",
+			yaml: `
+base_url: https://jira.example.com
+tools: {update_issue: true}
+fields:
+  due_date: {jira: duedate, kind: date}
+projects:
+  - key: PROJ
+    update_fields: [summary, due_date]
+`,
+			want: Config{
+				BaseURL:      "https://jira.example.com",
+				SecretsMode:  SecretsModeEnv,
+				SecretsDir:   DefaultSecretsDir,
+				KeychainPath: DefaultKeychainPath,
+				Tools:        Tools{UpdateIssue: true},
+				Fields:       map[string]Field{"due_date": {Jira: "duedate", Kind: KindDate}},
+				Projects:     []Project{{Key: "PROJ", UpdateFields: []string{SummaryField, "due_date"}}},
+			},
+		},
 		{name: "неизвестный режим secrets", yaml: "base_url: https://jira.example.com\nsecrets: vault\ntools: {add_comment: true}\nprojects: [{key: PROJ}]\n", wantErr: ErrSecretsMode},
 		{name: "пустой режим secrets", yaml: "base_url: https://jira.example.com\nsecrets: \"\"\ntools: {add_comment: true}\nprojects: [{key: PROJ}]\n", wantErr: ErrSecretsMode},
 		{name: "удалённый ключ token_path отклоняется", yaml: "base_url: https://jira.example.com\ntoken_path: /t\ntools: {add_comment: true}\nprojects: [{key: PROJ}]\n", wantErr: ErrMalformed},
@@ -602,6 +642,7 @@ func TestKindIsList(t *testing.T) {
 		{kind: KindName},
 		{kind: KindOption},
 		{kind: KindIssueKey},
+		{kind: KindDate},
 		{kind: KindNames, want: true},
 		{kind: KindOptions, want: true},
 		{kind: KindLabels, want: true},
@@ -614,7 +655,7 @@ func TestKindIsList(t *testing.T) {
 }
 
 func TestKinds(t *testing.T) {
-	allKinds := []Kind{KindText, KindName, KindNames, KindOption, KindOptions, KindLabels, KindIssueKey}
+	allKinds := []Kind{KindText, KindName, KindNames, KindOption, KindOptions, KindLabels, KindIssueKey, KindDate}
 
 	returned := Kinds()
 	require.Equal(t, allKinds, returned)
@@ -912,6 +953,36 @@ func TestIssueKeyProjectAndExpr(t *testing.T) {
 			require.Equal(t, tt.wantOK, ok)
 			require.Equal(t, tt.wantProject, project)
 			require.Equal(t, tt.wantOK, regexp.MustCompile(IssueKeyExpr).MatchString(tt.key))
+		})
+	}
+}
+
+func TestIsValidDateAndExpr(t *testing.T) {
+	pattern := regexp.MustCompile(DateExpr)
+	tests := []struct {
+		raw       string
+		wantMatch bool
+		wantValid bool
+	}{
+		{raw: "2026-12-07", wantMatch: true, wantValid: true},
+		{raw: "2024-02-29", wantMatch: true, wantValid: true},
+		{raw: "2000-01-01", wantMatch: true, wantValid: true},
+		{raw: "2026-02-29", wantMatch: true},
+		{raw: "2026-04-31", wantMatch: true},
+		{raw: "2026-13-01", wantMatch: true},
+		{raw: "2026-00-10", wantMatch: true},
+		{raw: "2026-01-00", wantMatch: true},
+		{raw: "2026-1-7"},
+		{raw: "07.12.2026"},
+		{raw: "2026/12/07"},
+		{raw: "2026-12-07T00:00:00Z"},
+		{raw: " 2026-12-07"},
+		{raw: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.raw, func(t *testing.T) {
+			require.Equal(t, tt.wantMatch, pattern.MatchString(tt.raw))
+			require.Equal(t, tt.wantValid, IsValidDate(tt.raw))
 		})
 	}
 }

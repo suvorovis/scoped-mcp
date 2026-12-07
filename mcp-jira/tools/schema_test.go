@@ -20,11 +20,12 @@ var toolConfig = config.Config{
 		"components":  {Jira: "components", Kind: config.KindNames, Required: true},
 		"epic_name":   {Jira: "customfield_10203", Kind: config.KindText, Required: true},
 		"epic_link":   {Jira: "customfield_10201", Kind: config.KindIssueKey},
+		"due_date":    {Jira: "duedate", Kind: config.KindDate},
 	},
 	Projects: []config.Project{
 		{Key: "PROJ", AssignToSelf: true, IssueTypes: []config.IssueType{
 			{Name: "Epic", ID: "10000", Fields: []string{"description", "priority", "labels", "components", "epic_name"}},
-			{Name: "История", ID: "11203", Fields: []string{"description", "priority", "labels", "epic_link"}},
+			{Name: "История", ID: "11203", Fields: []string{"description", "priority", "labels", "epic_link", "due_date"}},
 		}},
 		{Key: "OTHER", IssueTypes: []config.IssueType{{Name: "Task", ID: "3"}}},
 		{Key: "SUPPORT"},
@@ -46,7 +47,8 @@ func TestCreateIssueInputSchema(t *testing.T) {
 	    "labels":      {"type": "array", "items": {"type": "string"}, "description": "Jira field labels (labels)"},
 	    "components":  {"type": "array", "items": {"type": "string"}, "description": "Jira field components (names)"},
 	    "epic_name":   {"type": "string", "description": "Jira field customfield_10203 (text)"},
-	    "epic_link":   {"type": "string", "description": "Jira field customfield_10201 (issue_key)"}
+	    "epic_link":   {"type": "string", "description": "Jira field customfield_10201 (issue_key)"},
+	    "due_date":    {"type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "Jira field duedate (date)"}
 	  },
 	  "required": ["project", "issue_type", "summary"],
 	  "additionalProperties": false
@@ -57,10 +59,10 @@ func TestCreateIssueDescription(t *testing.T) {
 	want := "Create one Jira issue in https://jira.example.com. Only the projects and issue types listed below are allowed; each issue type accepts only its listed fields (* = required). summary is always required.\n" +
 		"Project PROJ (issues are assigned to the token owner, i.e. the user):\n" +
 		"- Epic: description (text), priority* (name), labels (labels), components* (names), epic_name* (text)\n" +
-		"- История: description (text), priority* (name), labels (labels), epic_link (issue_key)\n" +
+		"- История: description (text), priority* (name), labels (labels), epic_link (issue_key), due_date (date)\n" +
 		"Project OTHER:\n" +
 		"- Task: no extra fields\n" +
-		"Field values: text, name, option — string; names, options, labels — array of strings; issue_key — key of an issue in an allowed project, e.g. PROJ-123."
+		"Field values: text, name, option — string; names, options, labels — array of strings; issue_key — key of an issue in an allowed project, e.g. PROJ-123; date — YYYY-MM-DD."
 
 	require.Equal(t, want, tools.CreateIssueDescription(toolConfig))
 }
@@ -142,31 +144,88 @@ func TestLinkIssuesDescription(t *testing.T) {
 }
 
 func TestUpdateIssueInputSchema(t *testing.T) {
-	got, err := json.Marshal(tools.UpdateIssueInputSchema(withUpdateIssue()))
-	require.NoError(t, err)
-
-	require.JSONEq(t, `{
-	  "type": "object",
-	  "properties": {
-	    "issue_key": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]+-[1-9][0-9]*$", "description": "Key of the issue to update, e.g. PROJ-123"},
-	    "epic_link": {"type": ["string", "null"], "description": "Jira field customfield_10201 (issue_key); null clears the field"},
-	    "labels":    {"type": ["array", "null"], "items": {"type": "string"}, "description": "Jira field labels (labels); null clears the field"},
-	    "priority":  {"type": ["string", "null"], "description": "Jira field priority (name); null clears the field"}
-	  },
-	  "required": ["issue_key"],
-	  "additionalProperties": false
-	}`, string(got))
+	tests := []struct {
+		name     string
+		cfg      config.Config
+		wantJSON string
+	}{
+		{
+			name: "обычные поля",
+			cfg:  withUpdateIssue(),
+			wantJSON: `{
+			  "type": "object",
+			  "properties": {
+			    "issue_key": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]+-[1-9][0-9]*$", "description": "Key of the issue to update, e.g. PROJ-123"},
+			    "epic_link": {"type": ["string", "null"], "description": "Jira field customfield_10201 (issue_key); null clears the field"},
+			    "labels":    {"type": ["array", "null"], "items": {"type": "string"}, "description": "Jira field labels (labels); null clears the field"},
+			    "due_date":  {"type": ["string", "null"], "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "Jira field duedate (date); null clears the field"},
+			    "priority":  {"type": ["string", "null"], "description": "Jira field priority (name); null clears the field"}
+			  },
+			  "required": ["issue_key"],
+			  "additionalProperties": false
+			}`,
+		},
+		{
+			name: "с встроенным summary",
+			cfg:  withUpdateIssueWithSummary(),
+			wantJSON: `{
+			  "type": "object",
+			  "properties": {
+			    "issue_key": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]+-[1-9][0-9]*$", "description": "Key of the issue to update, e.g. PROJ-123"},
+			    "summary":   {"type": "string", "minLength": 1, "description": "Issue summary (title)"},
+			    "epic_link": {"type": ["string", "null"], "description": "Jira field customfield_10201 (issue_key); null clears the field"},
+			    "labels":    {"type": ["array", "null"], "items": {"type": "string"}, "description": "Jira field labels (labels); null clears the field"},
+			    "due_date":  {"type": ["string", "null"], "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "Jira field duedate (date); null clears the field"},
+			    "priority":  {"type": ["string", "null"], "description": "Jira field priority (name); null clears the field"}
+			  },
+			  "required": ["issue_key"],
+			  "additionalProperties": false
+			}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := json.Marshal(tools.UpdateIssueInputSchema(tt.cfg))
+			require.NoError(t, err)
+			require.JSONEq(t, tt.wantJSON, string(got))
+		})
+	}
 }
 
 func TestUpdateIssueDescription(t *testing.T) {
-	want := "Update fields of an existing Jira issue in https://jira.example.com. Only the fields listed for the issue's project can be changed:\n" +
-		"- PROJ: epic_link (issue_key), labels (labels)\n" +
-		"- OTHER: priority (name)\n" +
-		"issue_key: key of an issue in project PROJ or OTHER, e.g. PROJ-123; numeric issue IDs are not accepted.\n" +
-		"Pass at least one field besides issue_key.\n" +
-		"Use null to clear a field; for an Epic Link field null removes the issue from its epic.\n" +
-		"Field values: text, name, option — string; names, options, labels — array of strings; issue_key — key of an issue in an allowed project, e.g. PROJ-123.\n" +
-		"The update is idempotent: if the error says Jira did not confirm the update, it is safe to retry."
-
-	require.Equal(t, want, tools.UpdateIssueDescription(withUpdateIssue()))
+	tests := []struct {
+		name string
+		cfg  config.Config
+		want string
+	}{
+		{
+			name: "обычные поля",
+			cfg:  withUpdateIssue(),
+			want: "Update fields of an existing Jira issue in https://jira.example.com. Only the fields listed for the issue's project can be changed:\n" +
+				"- PROJ: epic_link (issue_key), labels (labels), due_date (date)\n" +
+				"- OTHER: priority (name)\n" +
+				"issue_key: key of an issue in project PROJ or OTHER, e.g. PROJ-123; numeric issue IDs are not accepted.\n" +
+				"Pass at least one field besides issue_key.\n" +
+				"Use null to clear a field; for an Epic Link field null removes the issue from its epic.\n" +
+				"Field values: text, name, option — string; names, options, labels — array of strings; issue_key — key of an issue in an allowed project, e.g. PROJ-123; date — YYYY-MM-DD.\n" +
+				"The update is idempotent: if the error says Jira did not confirm the update, it is safe to retry.",
+		},
+		{
+			name: "с встроенным summary",
+			cfg:  withUpdateIssueWithSummary(),
+			want: "Update fields of an existing Jira issue in https://jira.example.com. Only the fields listed for the issue's project can be changed:\n" +
+				"- PROJ: summary (text), epic_link (issue_key), labels (labels), due_date (date)\n" +
+				"- OTHER: priority (name)\n" +
+				"issue_key: key of an issue in project PROJ or OTHER, e.g. PROJ-123; numeric issue IDs are not accepted.\n" +
+				"Pass at least one field besides issue_key.\n" +
+				"Use null to clear a field (except summary, which must be a non-empty string); for an Epic Link field null removes the issue from its epic.\n" +
+				"Field values: text, name, option — string; names, options, labels — array of strings; issue_key — key of an issue in an allowed project, e.g. PROJ-123; date — YYYY-MM-DD.\n" +
+				"The update is idempotent: if the error says Jira did not confirm the update, it is safe to retry.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tools.UpdateIssueDescription(tt.cfg))
+		})
+	}
 }

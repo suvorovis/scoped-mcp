@@ -532,7 +532,7 @@ func (v FieldValue) jsonValue() any {
 		return wrapEach("value", v.Items)
 	case config.KindLabels:
 		return append([]string{}, v.Items...)
-	case config.KindText, config.KindIssueKey:
+	case config.KindText, config.KindIssueKey, config.KindDate:
 		return v.Text
 	}
 	return v.Text

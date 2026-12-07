@@ -623,6 +623,13 @@ func withUpdateIssueAndBasePathJira() config.Config {
 	return cfg
 }
 
+func withUpdateIssueWithSummary() config.Config {
+	cfg := withUpdateIssue()
+	cfg.Projects[0].UpdateFields = []string{config.SummaryField, "epic_link"}
+	cfg.Projects[1].UpdateFields = []string{"priority"}
+	return cfg
+}
+
 func withUpdateIssueWithoutUpdateFields() config.Config {
 	cfg := allowedConfig
 	cfg.Tools.UpdateIssue = true
@@ -694,6 +701,8 @@ func TestRoundTripUpdateIssueBody(t *testing.T) {
 	oversized := `{"fields":{"customfield_10201":"` + strings.Repeat("x", guard.MaxBodyBytes) + `"}}`
 	tests := []struct {
 		name        string
+		withSummary bool
+		url         string
 		body        string
 		wantAllowed bool
 	}{
@@ -701,6 +710,8 @@ func TestRoundTripUpdateIssueBody(t *testing.T) {
 		{name: "epic link null очищает поле", body: clearEpicLinkBody, wantAllowed: true},
 		{name: "значение не проверяется", body: `{"fields":{"customfield_10201":{"any":["thing"]}}}`, wantAllowed: true},
 		{name: "пробелы между токенами JSON", body: `{ "fields" : { "customfield_10201" : "PROJ-7630" } }`, wantAllowed: true},
+		{name: "summary при summary в update_fields", withSummary: true, body: `{"fields":{"summary":"Новое название"}}`, wantAllowed: true},
+		{name: "summary рядом с epic_link при summary в update_fields", withSummary: true, body: `{"fields":{"summary":"Новое название","customfield_10201":"PROJ-7630"}}`, wantAllowed: true},
 
 		{name: "без тела", body: ""},
 		{name: "невалидный JSON", body: `{"fields":`},
@@ -718,6 +729,8 @@ func TestRoundTripUpdateIssueBody(t *testing.T) {
 		{name: "поле типа задачи вне update_fields", body: `{"fields":{"priority":{"name":"High"}}}`},
 		{name: "разрешённое поле рядом с неразрешённым", body: `{"fields":{"customfield_10201":"PROJ-7630","customfield_10203":"x"}}`},
 		{name: "summary", body: `{"fields":{"summary":"s"}}`},
+		{name: "summary запрещён у другого проекта без summary в update_fields", withSummary: true, url: issueURL + "/OTHER-1", body: `{"fields":{"summary":"s"}}`},
+		{name: "пустое имя поля запрещено при summary в update_fields", withSummary: true, body: `{"fields":{"":"x"}}`},
 		{name: "assignee", body: `{"fields":{"assignee":{"name":"someone.else"}}}`},
 		{name: "project", body: `{"fields":{"project":{"key":"SECRET"}}}`},
 		{name: "issuetype", body: `{"fields":{"issuetype":{"id":"10000"}}}`},
@@ -726,13 +739,21 @@ func TestRoundTripUpdateIssueBody(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			nextTransport := mocks.NewMockRoundTripper(gomock.NewController(t))
-			if tt.wantAllowed {
-				expectForwarded(t, nextTransport, updateIssueURL, tt.body)
+			targetURL := tt.url
+			if targetURL == "" {
+				targetURL = updateIssueURL
 			}
-			guardTransport, err := guard.New(withUpdateIssue(), nextTransport)
+			if tt.wantAllowed {
+				expectForwarded(t, nextTransport, targetURL, tt.body)
+			}
+			cfg := withUpdateIssue()
+			if tt.withSummary {
+				cfg = withUpdateIssueWithSummary()
+			}
+			guardTransport, err := guard.New(cfg, nextTransport)
 			require.NoError(t, err)
 
-			response, err := guardTransport.RoundTrip(jsonRequest(t, http.MethodPut, updateIssueURL, tt.body))
+			response, err := guardTransport.RoundTrip(jsonRequest(t, http.MethodPut, targetURL, tt.body))
 
 			requireOutcome(t, tt.wantAllowed, response, err)
 		})

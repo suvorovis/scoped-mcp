@@ -53,8 +53,11 @@ func withLinkIssues() config.Config {
 func withUpdateIssueOnly() config.Config {
 	cfg := withoutCreateIssue(serveConfig)
 	cfg.Tools.UpdateIssue = true
-	cfg.Fields = map[string]config.Field{"epic_link": {Jira: "customfield_10201", Kind: config.KindIssueKey}}
-	cfg.Projects = []config.Project{{Key: "PROJ", UpdateFields: []string{"epic_link"}}}
+	cfg.Fields = map[string]config.Field{
+		"epic_link": {Jira: "customfield_10201", Kind: config.KindIssueKey},
+		"due_date":  {Jira: "duedate", Kind: config.KindDate},
+	}
+	cfg.Projects = []config.Project{{Key: "PROJ", UpdateFields: []string{config.SummaryField, "epic_link", "due_date"}}}
 	return cfg
 }
 
@@ -215,6 +218,8 @@ func TestNewServerUpdateIssuePassesGuard(t *testing.T) {
 	}{
 		{name: "перенос в эпик", args: map[string]any{"issue_key": "PROJ-1", "epic_link": "PROJ-2"}, wantBody: `{"fields":{"customfield_10201":"PROJ-2"}}`},
 		{name: "удаление из эпика", args: map[string]any{"issue_key": "PROJ-1", "epic_link": nil}, wantBody: `{"fields":{"customfield_10201":null}}`},
+		{name: "заголовок и дата", args: map[string]any{"issue_key": "PROJ-1", "summary": "Новое название", "due_date": "2026-12-31"}, wantBody: `{"fields":{"summary":"Новое название","duedate":"2026-12-31"}}`},
+		{name: "очистка даты", args: map[string]any{"issue_key": "PROJ-1", "due_date": nil}, wantBody: `{"fields":{"duedate":null}}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

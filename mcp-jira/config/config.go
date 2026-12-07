@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -31,6 +32,7 @@ const (
 	KindOptions  Kind = "options"
 	KindLabels   Kind = "labels"
 	KindIssueKey Kind = "issue_key"
+	KindDate     Kind = "date"
 )
 
 func (k Kind) IsList() bool {
@@ -150,14 +152,19 @@ const (
 	projectKeyFragment  = `[A-Z][A-Z0-9_]+`
 	issueNumberFragment = `-[1-9][0-9]*`
 	IssueKeyExpr        = `^` + projectKeyFragment + issueNumberFragment + `$`
+
+	SummaryField = "summary"
+	DateExpr     = `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`
+	dateLayout   = "2006-01-02"
 )
 
 var (
-	knownKinds              = []Kind{KindText, KindName, KindNames, KindOption, KindOptions, KindLabels, KindIssueKey}
+	knownKinds              = []Kind{KindText, KindName, KindNames, KindOption, KindOptions, KindLabels, KindIssueKey, KindDate}
 	projectKeyPattern       = regexp.MustCompile(`^` + projectKeyFragment + `$`)
 	issueKeyPattern         = regexp.MustCompile(`^(?P<project>` + projectKeyFragment + `)` + issueNumberFragment + `$`)
-	reservedJiraFieldIDs    = []string{"project", "issuetype", "summary", "issuelinks", "assignee"}
-	reservedConfigFieldKeys = []string{"project", "issue_type", "summary", "assignee", "issue_key"}
+	datePattern             = regexp.MustCompile(DateExpr)
+	reservedJiraFieldIDs    = []string{"project", "issuetype", SummaryField, "issuelinks", "assignee"}
+	reservedConfigFieldKeys = []string{"project", "issue_type", SummaryField, "assignee", "issue_key"}
 )
 
 var (
@@ -487,6 +494,14 @@ func IssueKeyProject(issueKey string) (string, bool) {
 	return match[issueKeyPattern.SubexpIndex("project")], true
 }
 
+func IsValidDate(raw string) bool {
+	if !datePattern.MatchString(raw) {
+		return false
+	}
+	_, err := time.Parse(dateLayout, raw)
+	return err == nil
+}
+
 func validateBaseURL(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil {
@@ -598,16 +613,16 @@ func validateProject(project Project, fields map[string]Field) error {
 			return fmt.Errorf("%s/%s: %w", project.Key, issueType.Name, err)
 		}
 	}
-	if err := validateFieldKeys(project.UpdateFields, fields); err != nil {
+	if err := validateFieldKeys(project.UpdateFields, fields, SummaryField); err != nil {
 		return fmt.Errorf("%s update_fields: %w", project.Key, err)
 	}
 	return nil
 }
 
-func validateFieldKeys(fieldKeys []string, fields map[string]Field) error {
+func validateFieldKeys(fieldKeys []string, fields map[string]Field, extraAllowed ...string) error {
 	seen := make(map[string]struct{}, len(fieldKeys))
 	for _, key := range fieldKeys {
-		if _, known := fields[key]; !known {
+		if _, known := fields[key]; !known && !slices.Contains(extraAllowed, key) {
 			return fmt.Errorf("%w: %q", ErrUnknownField, key)
 		}
 		if _, dup := seen[key]; dup {

@@ -100,9 +100,9 @@ issue_links:
 - `tools` — какие инструменты включены (см. «Инструмент»): `create_issue`, `attach_files`, `add_comment`, `link_issues` и `update_issue`, по умолчанию все `false`. Должен быть включён хотя бы один. Выключенного инструмента нет в списке, и guard не пропускает его запросы.
 - `fields` — общий словарь полей для `create_issue` и `update_issue`: из него разрешаются поля типам задач (`issue_types[].fields`) и полям изменения (`update_fields`). Ключ — имя параметра инструмента `create_issue` и `update_issue` (см. «Инструмент»), `jira` — ID поля в Jira, `kind` — как значение превращается в JSON, `required` — поле обязательно у каждого типа, которому оно разрешено.
 - `projects` — разрешённые проекты для всех инструментов; у проекта для `create_issue` — разрешённые типы: имя (его передают в параметре `issue_type`), ID типа в Jira (строка в кавычках) и список полей из `fields`. `issue_types` и `assign_to_self` нужны только `create_issue`, `update_fields` — только `update_issue`: без них проект задаётся одним `key` и доступен только `attach_files`, `add_comment` и `link_issues`, например `projects: [{key: PROJ}]`; проекта без `issue_types` в `create_issue` нет. У `add_comment` других настроек нет.
-- `update_fields` у проекта — ключи из `fields`, которые `update_issue` может менять у задач этого проекта; `required` при изменении не учитывается. Пример — `epic_link: {jira: customfield_10201, kind: issue_key}` в `fields` и `update_fields: [epic_link]` у PROJ: перенос задачи между эпиками и удаление из эпика. Проект без `update_fields` задаётся как обычно, но изменить у его задач ничего нельзя. При `update_issue` без `create_issue` проекту хватает `key` и `update_fields`, например `projects: [{key: PROJ, update_fields: [epic_link]}]`.
+- `update_fields` у проекта — ключи из `fields` (и встроенное `summary`), которые `update_issue` может менять у задач этого проекта; `required` при изменении не учитывается. Пример — `epic_link: {jira: customfield_10201, kind: issue_key}` в `fields` и `update_fields: [epic_link]` у PROJ: перенос задачи между эпиками и удаление из эпика. Проект без `update_fields` задаётся как обычно, но изменить у его задач ничего нельзя. При `update_issue` без `create_issue` проекту хватает `key` и `update_fields`, например `projects: [{key: PROJ, update_fields: [epic_link]}]` (или `projects: [{key: PROJ, update_fields: [summary]}]` без раздела `fields`).
 - `assign_to_self` (по умолчанию `false`) — назначать задачи проекта на владельца токена. Перед первым созданием такой задачи сервер узнаёт логин владельца запросом `GET /rest/api/2/myself`, запоминает его до конца работы процесса и передаёт в Jira `"assignee": {"name": "<логин>"}`. Без этого ключа сервер `assignee` не передаёт, и Jira ставит исполнителя по умолчанию для проекта. Указать другого исполнителя нельзя: параметра `assignee` у инструмента нет.
-- `summary` в `fields` не описывается: это базовый параметр инструмента, обязательный всегда.
+- `summary` в `fields` не описывается: в `create_issue` это базовый параметр, обязательный всегда, а для `update_issue` имя `summary` указывается прямо в `update_fields` проекта.
 - `attachments` — правила вложений для `attach_files`; раздел обязателен при `tools.attach_files: true` и запрещён без него. `dirs` — каталоги, из которых можно прикладывать файлы (вместе с подкаталогами); `extensions` — разрешённые расширения, сравниваются без учёта регистра по последнему суффиксу имени (`scheme.drawio.png` — это `.png`); `max_bytes` — предельный размер одного файла в байтах.
 - `issue_links` — разрешённые отношения для `link_issues`; раздел обязателен и непуст при `tools.link_issues: true` и запрещён без него. `relation` — фраза, которую передаёт модель (параметр `relation`); `type` — имя типа связи в Jira; `direction: outward` — фраза совпадает с outward-описанием типа (у `Blocks` — «blocks»: `issue_key` блокирует `target_key`), `direction: inward` — с inward-описанием («is blocked by»: `issue_key` заблокирована `target_key`). У симметричного `Relates` направление ни на что не влияет, пишите `outward`. Описания типов в `jira.example.com`: у `Blocks` outward — «blocks», inward — «is blocked by»; у `Relates` обе стороны — «relates to». Задачи связи — из тех же `projects`, отдельного списка проектов нет.
 
@@ -117,6 +117,7 @@ issue_links:
 | `options` | массив строк | `[{"value": "..."}]` |
 | `labels` | массив строк | `["..."]` |
 | `issue_key` | строка | `"PROJ-123"`; проект ключа должен быть из `projects` |
+| `date` | строка | `"2026-12-31"`; календарная дата в формате `YYYY-MM-DD` |
 
 Валидация при старте (ошибки — `config.Err…`):
 
@@ -132,10 +133,10 @@ issue_links:
 - `secrets_dir` и `keychain_path` — абсолютный путь или путь, начинающийся с `~/` (`ErrSecretsPath`); относительный и пустой путь, голый `~` и `~user/…` отклоняются, даже если хранилище не используется выбранным режимом;
 - `projects` не пуст, ключи уникальны и соответствуют `^[A-Z][A-Z0-9_]+$`;
 - при `tools.create_issue: true` непустой `issue_types` хотя бы у одного проекта (`ErrNoIssueTypes`, `tools.create_issue needs issue_types in at least one project`); у типа непустые имя и ID; имена и ID типов в проекте уникальны;
-- каждое поле типа и каждый ключ `update_fields` описаны в `fields` (`ErrUnknownField`, `issue type or update_fields refers to a field missing from fields`) и не повторяются в пределах типа или `update_fields` (`ErrDuplicateField`, `duplicate field within an issue type or update_fields`);
+- каждое поле типа описано в `fields`, а каждый ключ `update_fields` — в `fields` или равен встроенному `summary` (`ErrUnknownField`, `issue type or update_fields refers to a field missing from fields`); ключи не повторяются в пределах типа или `update_fields` (`ErrDuplicateField`, `duplicate field within an issue type or update_fields`);
 - `kind` из таблицы; два ключа `fields` не ссылаются на одно поле Jira;
-- `jira` не пуст и не равен служебным полям Jira `project`, `issuetype`, `summary`, `issuelinks`, `assignee`: `project`, `issuetype` и `summary` сервер заполняет сам, `assignee` — только по `assign_to_self`, `issuelinks` меняет другие задачи;
-- ключ поля не равен ни одному из `project`, `issue_type`, `summary` (базовые параметры `create_issue`), `issue_key` (параметр `update_issue` с ключом изменяемой задачи: поле с таким ключом перекрыло бы его в схеме) и `assignee` (исполнителя задаёт `assign_to_self`) (`ErrFieldKey`, `field key is reserved`);
+- `jira` не пуст и не равен служебным полям Jira `project`, `issuetype`, `summary`, `issuelinks`, `assignee`: `project` и `issuetype` сервер заполняет сам, `summary` — встроенный параметр `create_issue` и встроенный ключ `update_fields`, `assignee` — только по `assign_to_self`, `issuelinks` меняет другие задачи;
+- ключ поля не равен ни одному из `project`, `issue_type`, `summary` (базовые параметры `create_issue`; для `update_issue` `summary` указывается напрямую в `update_fields`), `issue_key` (параметр `update_issue` с ключом изменяемой задачи: поле с таким ключом перекрыло бы его в схеме) и `assignee` (исполнителя задаёт `assign_to_self`) (`ErrFieldKey`, `field key is reserved`);
 - если раздел `attachments` есть: `dirs` не пуст, каждый каталог — абсолютный путь или путь от `~/` и остаётся абсолютным после раскрытия `~` (`ErrAttachmentsDirs`); каталог не должен давать доступ к домашнему каталогу — иначе вложениями станут доступны, например, `.json` и `.txt` из `~/.config` (`ErrAttachmentsDirs`). При загрузке конфига отклоняются очевидные случаи: каталог после раскрытия симлинков — корень или домашний (по идентичности, `os.SameFile`, поэтому и в другом регистре на нечувствительной к регистру ФС) или по пути лежит выше реального домашнего, например `~/..` или `/Users` на macOS, `/home` в Linux. Главная проверка — в инструменте, для каждого файла (шаг 3.4 в разделе инструмента `attach_files`): она ловит и каталоги, внутри которых домашний виден под другим путём (`/System`, `/System/Volumes`, `/System/Volumes/Data` на APFS, bind-mount в Linux). Домашний каталог — и `HOME`, и домашний каталог учётной записи (каждый, если путь абсолютный и существует); несуществующий каталог из `dirs` при загрузке конфига не проверяется; `extensions` не пуст, каждое расширение начинается с `.`, длиннее одного символа, без `/` и не повторяется без учёта регистра (`ErrAttachmentsExtensions`); `max_bytes` больше нуля и не больше 20 MiB, `20971520` (`ErrAttachmentsMaxBytes`). Потолок связан с таймаутом клиента 30 с и с памятью: файл целиком держится в памяти несколько раз (содержимое, тело multipart у клиента, копия и пересборка у guard).
 - при `tools.link_issues: true`: у каждой строки `issue_links` `relation` непуст, без пробелов по краям и не повторяется (`ErrIssueLinkRelation`, `issue_links relation must be non-empty, without surrounding spaces and unique`); `type` непуст (`ErrIssueLinkType`, `issue_links type must be non-empty`); `direction` — `outward` или `inward` (`ErrIssueLinkDirection`, `issue_links direction must be outward or inward`).
 
@@ -180,7 +181,7 @@ macOS даёт доступ к элементу без диалога тольк
 | `project` | строка, enum ключей проектов с непустым `issue_types` | да |
 | `issue_type` | строка, enum имён типов всех проектов | да |
 | `summary` | строка, не короче 1 символа | да |
-| поля из `fields` | по `kind`: строка или массив строк | по `required` для выбранного типа |
+| поля из `fields` | по `kind`: строка или массив строк (`date` — `format: "date"`, шаблон `YYYY-MM-DD`) | по `required` для выбранного типа |
 
 Описание инструмента собирается из конфига: для каждого проекта с непустым `issue_types` — его типы, для каждого типа — поля с их `kind`, обязательные помечены `*`; у проектов с `assign_to_self` — пометка `(issues are assigned to the token owner, i.e. the user)`; в конце — форма значения для каждого `kind`. Описание нужно потому, что схема не может выразить, какие типы есть у какого проекта и какие поля у какого типа.
 
@@ -188,7 +189,7 @@ macOS даёт доступ к элементу без диалога тольк
 
 Аргументы проверяются до запроса в два этапа:
 
-1. MCP SDK сверяет их со схемой: enum `project` и `issue_type`, типы значений, непустой `summary`, отсутствие параметров вне схемы. Ошибка начинается с `validating "arguments"`.
+1. MCP SDK сверяет их со схемой: enum `project` и `issue_type`, типы значений, непустой `summary`, шаблон и `format: "date"` для `date`, отсутствие параметров вне схемы. Ошибка начинается с `validating "arguments"`.
 2. Инструмент сверяет их с конфигом (повторно, независимо от схемы) в таком порядке; ошибки — `tools.Err…`:
    1. `project` передан и является строкой (`ErrFieldRequired`, `ErrFieldValue`);
    2. проект есть в конфиге и у него непустой `issue_types` (`ErrProjectNotAllowed`, `project is not allowed by the config`);
@@ -196,7 +197,7 @@ macOS даёт доступ к элементу без диалога тольк
    4. тип разрешён в этом проекте (`ErrIssueTypeNotAllowed`, `issue type is not allowed for this project`). Схема перечисляет типы всех проектов одним списком, поэтому тип другого проекта проходит этап 1 и отсекается только здесь;
    5. `summary` передан, является строкой и не пуст после обрезки пробелов (`ErrFieldRequired`, `required field is empty`; не строка — `ErrFieldValue`);
    6. каждый остальной параметр разрешён типу, параметры перебираются по алфавиту (`ErrFieldNotAllowed`, `field is not allowed by the config: <поле> for issue type <тип>`);
-   7. значение каждого переданного поля, в порядке `fields` типа, имеет форму своего `kind` (`ErrFieldValue`, `field value has wrong shape for its kind`); `issue_key` выглядит как `PROJ-123` и принадлежит проекту из конфига (`ErrIssueKeyInvalid`);
+   7. значение каждого переданного поля, в порядке `fields` типа, имеет форму своего `kind` (`ErrFieldValue`, `field value has wrong shape for its kind`); `issue_key` выглядит как `PROJ-123` и принадлежит проекту из конфига (`ErrIssueKeyInvalid`); `date` — валидная календарная дата `YYYY-MM-DD` (`ErrDateInvalid`);
    8. обязательные поля типа не пусты (`ErrFieldRequired`); список из одних пустых строк считается пустым.
 
 Все ошибки возвращаются как результат `tools/call` с `isError: true`, не как ошибка протокола. Существование значений (приоритет, компонент) сервер не проверяет — это делает Jira при создании.
@@ -283,20 +284,21 @@ macOS даёт доступ к элементу без диалога тольк
 | Параметр | Тип | Обязательный |
 |---|---|---|
 | `issue_key` | строка, ключ задачи по шаблону `^[A-Z][A-Z0-9_]+-[1-9][0-9]*$` | да |
-| поля из `update_fields` всех проектов | по `kind`: строка или массив строк, либо `null` | нет, но хотя бы одно |
+| `summary` (если есть в `update_fields`) | строка, не короче 1 символа | нет, но хотя бы одно поле |
+| поля из `update_fields` всех проектов | по `kind`: строка или массив строк, либо `null` (`date` — `format: "date"`, шаблон `YYYY-MM-DD`) | нет, но хотя бы одно поле |
 
-Меняет только переданные поля задачи; остальные поля Jira не трогает. С полем `epic_link` (`kind: issue_key`, Epic Link): ключ эпика — перенести задачу в этот эпик (из другого эпика или без эпика), `null` — убрать задачу из эпика. `null` очищает любое поле из `update_fields`; любое другое значение уходит в Jira по форме своего `kind` (таблица в «Конфиг»), без проверки на пустоту; значение `kind: issue_key` по-прежнему должно быть ключом задачи из `projects`.
+Меняет только переданные поля задачи; остальные поля Jira не трогает. С полем `epic_link` (`kind: issue_key`, Epic Link): ключ эпика — перенести задачу в этот эпик (из другого эпика или без эпика), `null` — убрать задачу из эпика. `null` очищает любое поле из `fields`, перечисленное в `update_fields`; встроенное `summary` очистить нельзя и передать пустой или пробельной строкой нельзя. Остальные значения уходят в Jira по форме своего `kind` (таблица в «Конфиг»), без проверки на пустоту; значение `kind: issue_key` по-прежнему должно быть ключом задачи из `projects`, а `kind: date` — календарной датой `YYYY-MM-DD`.
 
-Задача — любая задача проектов с непустым `update_fields`, в том числе чужая. Числовые ID задач не принимаются. Схема объединяет `update_fields` всех проектов, поэтому какие поля можно менять у задач какого проекта, видно только из описания инструмента: оно собирается из конфига — проекты с непустым `update_fields` и их поля с `kind`, правило ключа задачи, требование передать хотя бы одно поле, очистка через `null`, форма значения для каждого `kind` и пометка, что повтор безопасен.
+Задача — любая задача проектов с непустым `update_fields`, в том числе чужая. Числовые ID задач не принимаются. Схема объединяет `update_fields` всех проектов, поэтому какие поля можно менять у задач какого проекта, видно только из описания инструмента: оно собирается из конфига — проекты с непустым `update_fields` и их поля с `kind`, правило ключа задачи, требование передать хотя бы одно поле, очистка через `null` (с исключением для `summary`, если оно есть в `update_fields`), форма значения для каждого `kind` и пометка, что повтор безопасен.
 
 Ответ при успехе: `{"key": "PROJ-7790", "url": "https://jira.example.com/browse/PROJ-7790"}`.
 
-Аргументы проверяются до запроса: сначала MCP SDK по схеме (шаблон `issue_key`, типы значений с `null`, отсутствие параметров вне схемы — поле, которого нет ни в одном `update_fields`, даёт `unexpected additional properties`), затем инструмент (ошибки — `tools.Err…`):
+Аргументы проверяются до запроса: сначала MCP SDK по схеме (шаблон `issue_key`, типы значений с `null`, непустой `summary`, шаблон и `format: "date"` для `date`, отсутствие параметров вне схемы — поле, которого нет ни в одном `update_fields`, даёт `unexpected additional properties`), затем инструмент (ошибки — `tools.Err…`):
 
 1. `issue_key` передан и является строкой (`ErrFieldRequired`, `ErrFieldValue`);
 2. `issue_key` выглядит как `PROJ-123`, и `PROJ` есть в `projects` (`ErrIssueKeyInvalid`, с уточнением `issue_key=…`);
 3. каждый остальной параметр есть в `update_fields` проекта задачи, параметры перебираются по алфавиту (`ErrFieldNotAllowed`, `field is not allowed by the config: <поле>: not in update_fields of project <проект>`). Схема общая для всех проектов, поэтому поле из `update_fields` другого проекта проходит её и отсекается только здесь;
-4. значение каждого переданного поля, кроме `null`, в порядке `update_fields` имеет форму своего `kind` (`ErrFieldValue`); значение поля `kind: issue_key` выглядит как `PROJ-123` и принадлежит проекту из конфига (`ErrIssueKeyInvalid`, с уточнением `<поле>=…`);
+4. значения переданных полей проверяются в порядке `update_fields`: для `summary` — непустая строка (`null` и не строка — `ErrFieldValue`, пустая/пробельная — `ErrFieldRequired`); для остальных, кроме `null`, — форма своего `kind` (`ErrFieldValue`), для `kind: issue_key` — ключ `PROJ-123` проекта из конфига (`ErrIssueKeyInvalid`, с уточнением `<поле>=…`), для `kind: date` — календарная дата `YYYY-MM-DD` (`ErrDateInvalid`, с уточнением `<поле>=…`);
 5. передано хотя бы одно поле, кроме `issue_key` (`ErrNoFieldsToUpdate`, `update_issue needs at least one field besides issue_key: <ключ задачи>`).
 
 Повтор. Изменение идемпотентно: повторный вызов с теми же аргументами записывает в поля те же значения. Если Jira не подтвердила изменение (`jira.ErrUpdateUnconfirmed`, `the update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry`), его можно просто повторить. Остальные ошибки означают, что изменение не применено: `401` — выпустить новый токен, `StatusError` с `404` — задачи нет или нет прав на неё, `400` — Jira отклонила значение или поле (сообщение Jira — после статуса), отказ guard — запрос не отправлялся.
@@ -346,7 +348,7 @@ macOS даёт доступ к элементу без диалога тольк
   - метод `PUT`; схема, хост, `Host`, кодирование пути и query — как у создания;
   - путь — `<путь base_url>/rest/api/2/issue/<KEY>` без подресурса после ключа, где `<KEY>` соответствует `^[A-Z][A-Z0-9_]+-[1-9][0-9]*$`, а проект ключа есть в `projects`;
   - тело не больше 1 MiB и является JSON-объектом с единственным ключом `fields`, без повторяющихся ключей (в теле и в `fields`) и данных после него;
-  - `fields` — непустой объект, каждый ключ которого — ID поля Jira из `update_fields` проекта задачи.
+  - `fields` — непустой объект, каждый ключ которого — ID поля Jira из `update_fields` проекта задачи (включая `summary`, если оно указано в `update_fields`).
 
   Значения полей guard не проверяет: их форму и `null` проверяет инструмент. Поэтому `update`, `transition`, `properties` и поля вне `update_fields` в запрос не попадают, а `DELETE` задачи и `PUT` на её подресурсы отклоняются. Как и у вложений, guard проверяет ключ задачи, а не её фактический проект.
 - Кроме создания, загрузки файлов, комментариев, связей и изменения задачи, guard пропускает только запрос владельца токена, и только если `tools.create_issue: true` и хотя бы у одного проекта `assign_to_self: true`:

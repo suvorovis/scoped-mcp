@@ -14,7 +14,7 @@ import (
 const (
 	paramProject   = "project"
 	paramIssueType = "issue_type"
-	paramSummary   = "summary"
+	paramSummary   = config.SummaryField
 	paramIssueKey  = "issue_key"
 	paramPaths     = "paths"
 	paramBody      = "body"
@@ -27,11 +27,10 @@ const linkReading = paramIssueKey + " " + paramRelation + " " + paramTargetKey
 var baseParams = []string{paramProject, paramIssueType, paramSummary}
 
 func CreateIssueInputSchema(cfg config.Config) *jsonschema.Schema {
-	summaryMinLength := 1
 	properties := map[string]*jsonschema.Schema{
 		paramProject:   {Type: "string", Enum: creatableProjectKeys(cfg), Description: "Key of the project to create the issue in"},
 		paramIssueType: {Type: "string", Enum: issueTypeNames(cfg), Description: "Issue type name; must be allowed for the chosen project, see the tool description"},
-		paramSummary:   {Type: "string", MinLength: &summaryMinLength, Description: "Issue summary (title)"},
+		paramSummary:   summarySchema(),
 	}
 	for key, field := range cfg.Fields {
 		properties[key] = fieldSchema(field)
@@ -44,20 +43,45 @@ func CreateIssueInputSchema(cfg config.Config) *jsonschema.Schema {
 	}
 }
 
+func summarySchema() *jsonschema.Schema {
+	summaryMinLength := 1
+	return &jsonschema.Schema{Type: "string", MinLength: &summaryMinLength, Description: "Issue summary (title)"}
+}
+
 func noAdditionalProperties() *jsonschema.Schema {
 	return &jsonschema.Schema{Not: &jsonschema.Schema{}}
 }
 
 func fieldSchema(field config.Field) *jsonschema.Schema {
-	return &jsonschema.Schema{Type: fieldTypeName(field), Items: fieldItemsSchema(field), Description: fieldDescription(field)}
+	return &jsonschema.Schema{
+		Type:        fieldTypeName(field),
+		Format:      fieldFormat(field),
+		Pattern:     fieldPattern(field),
+		Items:       fieldItemsSchema(field),
+		Description: fieldDescription(field),
+	}
 }
 
 func clearableFieldSchema(field config.Field) *jsonschema.Schema {
-	return &jsonschema.Schema{
-		Types:       []string{fieldTypeName(field), "null"},
-		Items:       fieldItemsSchema(field),
-		Description: fieldDescription(field) + "; null clears the field",
+	schema := fieldSchema(field)
+	schema.Types = []string{schema.Type, "null"}
+	schema.Type = ""
+	schema.Description += "; null clears the field"
+	return schema
+}
+
+func fieldFormat(field config.Field) string {
+	if field.Kind == config.KindDate {
+		return "date"
 	}
+	return ""
+}
+
+func fieldPattern(field config.Field) string {
+	if field.Kind == config.KindDate {
+		return config.DateExpr
+	}
+	return ""
 }
 
 func fieldTypeName(field config.Field) string {
@@ -124,7 +148,7 @@ func assignmentNote(project config.Project) string {
 func fieldValueShapes() string {
 	var stringKinds, listKinds []string
 	for _, kind := range config.Kinds() {
-		if kind == config.KindIssueKey {
+		if kind == config.KindIssueKey || kind == config.KindDate {
 			continue
 		}
 		if kind.IsList() {
@@ -133,8 +157,8 @@ func fieldValueShapes() string {
 			stringKinds = append(stringKinds, string(kind))
 		}
 	}
-	return fmt.Sprintf("Field values: %s — string; %s — array of strings; %s — key of an issue in an allowed project, e.g. PROJ-123.",
-		strings.Join(stringKinds, ", "), strings.Join(listKinds, ", "), config.KindIssueKey)
+	return fmt.Sprintf("Field values: %s — string; %s — array of strings; %s — key of an issue in an allowed project, e.g. PROJ-123; %s — YYYY-MM-DD.",
+		strings.Join(stringKinds, ", "), strings.Join(listKinds, ", "), config.KindIssueKey, config.KindDate)
 }
 
 func fieldList(cfg config.Config, issueType config.IssueType) string {
@@ -279,6 +303,10 @@ func UpdateIssueInputSchema(cfg config.Config) *jsonschema.Schema {
 	}
 	for _, project := range cfg.Projects {
 		for _, key := range project.UpdateFields {
+			if key == paramSummary {
+				properties[key] = summarySchema()
+				continue
+			}
 			properties[key] = clearableFieldSchema(cfg.Fields[key])
 		}
 	}
@@ -299,10 +327,26 @@ func UpdateIssueDescription(cfg config.Config) string {
 	}
 	writeIssueKeyRule(&text, updatableProjects, "key of an issue", paramIssueKey)
 	fmt.Fprintf(&text, "Pass at least one field besides %s.\n", paramIssueKey)
-	text.WriteString("Use null to clear a field; for an Epic Link field null removes the issue from its epic.\n")
+	text.WriteString(clearFieldNote(updatableProjects))
+	text.WriteByte('\n')
 	text.WriteString(fieldValueShapes())
-	text.WriteString("\nThe update is idempotent: if the error says Jira did not confirm the update, it is safe to retry.")
+	text.WriteByte('\n')
+	text.WriteString("The update is idempotent: if the error says Jira did not confirm the update, it is safe to retry.")
 	return text.String()
+}
+
+func clearFieldNote(projects []config.Project) string {
+	exception := ""
+	if anyProjectUpdatesSummary(projects) {
+		exception = fmt.Sprintf(" (except %s, which must be a non-empty string)", paramSummary)
+	}
+	return fmt.Sprintf("Use null to clear a field%s; for an Epic Link field null removes the issue from its epic.", exception)
+}
+
+func anyProjectUpdatesSummary(projects []config.Project) bool {
+	return slices.ContainsFunc(projects, func(project config.Project) bool {
+		return slices.Contains(project.UpdateFields, paramSummary)
+	})
 }
 
 func projectsWithIssueTypes(cfg config.Config) []config.Project {
@@ -328,7 +372,14 @@ func projectKeysOf(projects []config.Project) []string {
 func updateFieldList(cfg config.Config, project config.Project) string {
 	entries := make([]string, 0, len(project.UpdateFields))
 	for _, key := range project.UpdateFields {
-		entries = append(entries, fmt.Sprintf("%s (%s)", key, cfg.Fields[key].Kind))
+		entries = append(entries, fmt.Sprintf("%s (%s)", key, updateFieldKind(cfg, key)))
 	}
 	return strings.Join(entries, ", ")
+}
+
+func updateFieldKind(cfg config.Config, key string) config.Kind {
+	if key == paramSummary {
+		return config.KindText
+	}
+	return cfg.Fields[key].Kind
 }

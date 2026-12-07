@@ -39,6 +39,7 @@ var epicRequest = jira.CreateRequest{
 		"customfield_10301": {Kind: config.KindOptions, Items: []string{"A", "B"}},
 		"labels":            {Kind: config.KindLabels, Items: []string{"backend"}},
 		"customfield_10201": {Kind: config.KindIssueKey, Text: "PROJ-7"},
+		"duedate":           {Kind: config.KindDate, Text: "2026-12-31"},
 	},
 }
 
@@ -52,7 +53,8 @@ const epicBody = `{"fields":{
   "customfield_10300":{"value":"Backend"},
   "customfield_10301":[{"value":"A"},{"value":"B"}],
   "labels":["backend"],
-  "customfield_10201":"PROJ-7"
+  "customfield_10201":"PROJ-7",
+  "duedate":"2026-12-31"
 }}`
 
 func jsonResponse(statusCode int, body string) *http.Response {
@@ -1088,13 +1090,15 @@ func TestUpdateIssue(t *testing.T) {
 			request: jira.UpdateRequest{
 				IssueKey: "PROJ-7790",
 				ValuesByJiraID: map[string]jira.FieldValue{
+					"summary":  {Kind: config.KindText, Text: "Новое название"},
 					"priority": {Kind: config.KindName, Text: "High"},
 					"labels":   {Kind: config.KindLabels, Items: []string{"backend"}},
+					"duedate":  {Kind: config.KindDate, Text: "2026-12-31"},
 				},
 				ClearedJiraIDs: []string{"customfield_10201", "components"},
 			},
 			wantURL:  updateIssueURL,
-			wantBody: `{"fields":{"priority":{"name":"High"},"labels":["backend"],"customfield_10201":null,"components":null}}`,
+			wantBody: `{"fields":{"summary":"Новое название","priority":{"name":"High"},"labels":["backend"],"duedate":"2026-12-31","customfield_10201":null,"components":null}}`,
 			response: emptyResponse(http.StatusNoContent),
 		},
 		{

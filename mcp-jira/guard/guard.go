@@ -27,7 +27,7 @@ const (
 
 	issuePath      = "/rest/api/2/issue"
 	tokenOwnerPath = "/rest/api/2/myself"
-	summaryField   = "summary"
+	summaryField   = config.SummaryField
 	assigneeField  = "assignee"
 	projectField   = "project"
 	issueTypeField = "issuetype"
@@ -158,6 +158,10 @@ func indexUpdatableFields(cfg config.Config) updatableFieldsByProject {
 func jiraIDs(fields map[string]config.Field, keys []string) allowedFields {
 	ids := make(allowedFields, len(keys))
 	for _, key := range keys {
+		if key == summaryField {
+			ids[summaryField] = struct{}{}
+			continue
+		}
 		ids[fields[key].Jira] = struct{}{}
 	}
 	return ids

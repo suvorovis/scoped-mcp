@@ -69,6 +69,19 @@ func TestCreateIssue(t *testing.T) {
 	}{
 		{name: "Epic со всеми полями", args: epicArgs(), expect: expectCreate(epicRequest, nil), want: created},
 		{name: "История с epic_link другого разрешённого проекта", args: storyArgs(), expect: expectCreate(storyRequest, nil), want: created},
+		{
+			name: "История с датой due_date",
+			args: withArg(storyArgs(), "due_date", "2026-12-31"),
+			expect: expectCreate(jira.CreateRequest{
+				ProjectKey: "PROJ", IssueTypeID: "11203", Summary: "s", AssignToSelf: true,
+				Fields: map[string]jira.FieldValue{
+					"priority":          {Kind: config.KindName, Text: "Low"},
+					"customfield_10201": {Kind: config.KindIssueKey, Text: "OTHER-5"},
+					"duedate":           {Kind: config.KindDate, Text: "2026-12-31"},
+				},
+			}, nil),
+			want: created,
+		},
 		{name: "проект без assign_to_self — без назначения", args: taskArgs(), expect: expectCreate(taskRequest, nil), want: created},
 		{name: "ошибка клиента пробрасывается", args: epicArgs(), expect: expectCreate(epicRequest, jira.ErrUnauthorized), wantErr: jira.ErrUnauthorized},
 
@@ -99,6 +112,10 @@ func TestCreateIssue(t *testing.T) {
 		{name: "epic_link чужого проекта", args: withArg(storyArgs(), "epic_link", "SECRET-1"), wantErr: tools.ErrIssueKeyInvalid},
 		{name: "epic_link строчными", args: withArg(storyArgs(), "epic_link", "proj-1"), wantErr: tools.ErrIssueKeyInvalid},
 		{name: "epic_link с нулевым номером", args: withArg(storyArgs(), "epic_link", "PROJ-0"), wantErr: tools.ErrIssueKeyInvalid},
+		{name: "due_date не в формате YYYY-MM-DD", args: withArg(storyArgs(), "due_date", "31.12.2026"), wantErr: tools.ErrDateInvalid},
+		{name: "due_date несуществующая календарная дата", args: withArg(storyArgs(), "due_date", "2026-02-29"), wantErr: tools.ErrDateInvalid},
+		{name: "due_date пустой строкой", args: withArg(storyArgs(), "due_date", ""), wantErr: tools.ErrDateInvalid},
+		{name: "due_date не строка", args: withArg(storyArgs(), "due_date", 20261231), wantErr: tools.ErrFieldValue},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -215,8 +232,14 @@ func withUpdateIssue() config.Config {
 	cfg := toolConfig
 	cfg.Tools.UpdateIssue = true
 	cfg.Projects = slices.Clone(toolConfig.Projects)
-	cfg.Projects[0].UpdateFields = []string{"epic_link", "labels"}
+	cfg.Projects[0].UpdateFields = []string{"epic_link", "labels", "due_date"}
 	cfg.Projects[1].UpdateFields = []string{"priority"}
+	return cfg
+}
+
+func withUpdateIssueWithSummary() config.Config {
+	cfg := withUpdateIssue()
+	cfg.Projects[0].UpdateFields = []string{config.SummaryField, "epic_link", "labels", "due_date"}
 	return cfg
 }
 
@@ -318,10 +341,20 @@ func TestCreateIssueOverMCP(t *testing.T) {
 			},
 			wantJSON: `{"key":"PROJ-7790","url":"https://jira.example.com/browse/PROJ-7790"}`,
 		},
+		{
+			name: "due_date проходит схему → key и url",
+			args: withArg(storyArgs(), "due_date", "2026-12-31"),
+			expect: func(creator *mocks.MockCreator) {
+				creator.EXPECT().CreateIssue(gomock.Any(), gomock.Any()).Return(createdIssue, nil)
+			},
+			wantJSON: `{"key":"PROJ-7790","url":"https://jira.example.com/browse/PROJ-7790"}`,
+		},
 		{name: "проект вне enum → IsError", args: withArg(epicArgs(), "project", "SECRET"), wantIsError: true},
 		{name: "лишний параметр → IsError", args: withArg(epicArgs(), "sprint", "x"), wantIsError: true},
 		{name: "labels строкой → IsError", args: withArg(epicArgs(), "labels", "backend"), wantIsError: true},
 		{name: "без summary → IsError", args: withoutArg(epicArgs(), "summary"), wantIsError: true},
+		{name: "due_date не по шаблону → IsError", args: withArg(storyArgs(), "due_date", "31.12.2026"), wantIsError: true},
+		{name: "due_date несуществующая дата → IsError", args: withArg(storyArgs(), "due_date", "2026-02-29"), wantIsError: true},
 		{name: "тип другого проекта → IsError", args: withArg(epicArgs(), "issue_type", "Task"), wantIsError: true},
 		{
 			name: "ошибка клиента → IsError",

@@ -21,6 +21,7 @@ var (
 	ErrFieldRequired       = errors.New("tools: required field is empty")
 	ErrFieldValue          = errors.New("tools: field value has wrong shape for its kind")
 	ErrIssueKeyInvalid     = errors.New("tools: issue key must look like PROJ-123 and belong to an allowed project")
+	ErrDateInvalid         = errors.New("tools: date must be YYYY-MM-DD")
 	ErrRelationNotAllowed  = errors.New("tools: relation is not allowed by the config")
 	ErrLinkToItself        = errors.New("tools: issue_key and target_key must be different issues")
 	ErrNoFieldsToUpdate    = errors.New("tools: update_issue needs at least one field besides issue_key")
@@ -210,9 +211,14 @@ func (t *Toolset) fieldValue(key string, field config.Field, raw any) (jira.Fiel
 	if !ok {
 		return jira.FieldValue{}, fmt.Errorf("%w: %s expects a string", ErrFieldValue, key)
 	}
-	if field.Kind == config.KindIssueKey {
+	switch field.Kind {
+	case config.KindIssueKey:
 		if err := t.checkIssueKey(key, text); err != nil {
 			return jira.FieldValue{}, err
+		}
+	case config.KindDate:
+		if !config.IsValidDate(text) {
+			return jira.FieldValue{}, fmt.Errorf("%w: %s=%q", ErrDateInvalid, key, text)
 		}
 	}
 	return jira.FieldValue{Kind: field.Kind, Text: text}, nil
