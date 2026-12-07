@@ -65,10 +65,11 @@ type IssueType struct {
 }
 
 type Project struct {
-	Key          string      `yaml:"key"`
-	AssignToSelf bool        `yaml:"assign_to_self,omitempty"`
-	IssueTypes   []IssueType `yaml:"issue_types"`
-	UpdateFields []string    `yaml:"update_fields,omitempty"`
+	Key              string      `yaml:"key"`
+	AssignToSelf     bool        `yaml:"assign_to_self,omitempty"`
+	IssueTypes       []IssueType `yaml:"issue_types"`
+	UpdateFields     []string    `yaml:"update_fields,omitempty"`
+	AllowTransitions bool        `yaml:"allow_transitions,omitempty"`
 }
 
 type Attachments struct {
@@ -91,12 +92,13 @@ type IssueLink struct {
 }
 
 type Tools struct {
-	CreateIssue   bool `yaml:"create_issue,omitempty"`
-	AttachFiles   bool `yaml:"attach_files,omitempty"`
-	AddComment    bool `yaml:"add_comment,omitempty"`
-	UpdateComment bool `yaml:"update_comment,omitempty"`
-	LinkIssues    bool `yaml:"link_issues,omitempty"`
-	UpdateIssue   bool `yaml:"update_issue,omitempty"`
+	CreateIssue     bool `yaml:"create_issue,omitempty"`
+	AttachFiles     bool `yaml:"attach_files,omitempty"`
+	AddComment      bool `yaml:"add_comment,omitempty"`
+	UpdateComment   bool `yaml:"update_comment,omitempty"`
+	LinkIssues      bool `yaml:"link_issues,omitempty"`
+	UpdateIssue     bool `yaml:"update_issue,omitempty"`
+	TransitionIssue bool `yaml:"transition_issue,omitempty"`
 }
 
 type SecretsMode string
@@ -195,6 +197,7 @@ var (
 	ErrAttachmentsSection  = errors.New("config: tools.attach_files and the attachments section must be set together")
 	ErrIssueLinksSection   = errors.New("config: tools.link_issues and a non-empty issue_links section must be set together")
 	ErrUpdateIssueFields   = errors.New("config: tools.update_issue and a non-empty update_fields in at least one project must be set together")
+	ErrTransitionProjects  = errors.New("config: tools.transition_issue and allow_transitions in at least one project must be set together")
 	ErrFieldsSettings      = errors.New("config: fields are used only by tools.create_issue and tools.update_issue")
 	ErrCreateIssueSettings = errors.New("config: issue_types and assign_to_self are used only by tools.create_issue")
 
@@ -321,7 +324,7 @@ func (c Config) validate() error {
 }
 
 func (c Config) validateTools() error {
-	if !c.Tools.CreateIssue && !c.Tools.AttachFiles && !c.Tools.AddComment && !c.Tools.UpdateComment && !c.Tools.LinkIssues && !c.Tools.UpdateIssue {
+	if !c.Tools.CreateIssue && !c.Tools.AttachFiles && !c.Tools.AddComment && !c.Tools.UpdateComment && !c.Tools.LinkIssues && !c.Tools.UpdateIssue && !c.Tools.TransitionIssue {
 		return ErrNoTools
 	}
 	hasAttachmentsSection := c.Attachments != nil
@@ -334,6 +337,9 @@ func (c Config) validateTools() error {
 	}
 	if c.Tools.UpdateIssue != c.anyProjectHasUpdateFields() {
 		return ErrUpdateIssueFields
+	}
+	if c.Tools.TransitionIssue != c.anyProjectAllowsTransitions() {
+		return ErrTransitionProjects
 	}
 	if !c.Tools.CreateIssue && !c.Tools.UpdateIssue && c.hasFields() {
 		return ErrFieldsSettings
@@ -350,6 +356,10 @@ func (c Config) hasFields() bool {
 
 func (c Config) anyProjectHasUpdateFields() bool {
 	return slices.ContainsFunc(c.Projects, func(project Project) bool { return len(project.UpdateFields) > 0 })
+}
+
+func (c Config) anyProjectAllowsTransitions() bool {
+	return slices.ContainsFunc(c.Projects, func(project Project) bool { return project.AllowTransitions })
 }
 
 func (c Config) anyProjectHasIssueTypes() bool {

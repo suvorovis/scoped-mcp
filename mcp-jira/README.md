@@ -1,6 +1,6 @@
 # mcp-jira
 
-MCP-сервер для Jira Data Center (`https://jira.example.com`), умеющий шесть вещей: создавать задачи в проектах и типах из конфига с полями, разрешёнными для типа, прикладывать к задачам этих проектов файлы из разрешённых каталогов, добавлять к ним комментарии, править собственные комментарии, связывать задачи этих проектов отношениями из конфига и менять у них поля из `update_fields` проекта (например, переносить задачу в другой эпик или убирать из эпика). Чтение задач и списка комментариев, поиск, правка чужих комментариев и других полей, удаление (в том числе комментариев и связей), переходы, связи с типом вне `issue_links` и любые другие вызовы API невозможны; какая задача окажется на какой стороне связи, guard не сверяет (см. абзац о сторонах связи в разделе guard).
+MCP-сервер для Jira Data Center (`https://jira.example.com`), умеющий семь вещей: создавать задачи в проектах и типах из конфига с полями, разрешёнными для типа, прикладывать к задачам этих проектов файлы из разрешённых каталогов, добавлять к ним комментарии, править собственные комментарии, связывать задачи этих проектов отношениями из конфига, менять у них поля из `update_fields` проекта (например, переносить задачу в другой эпик или убирать из эпика) и переводить задачи, назначенные на владельца токена, по статусам workflow в проектах с `allow_transitions: true`. Чтение описаний и списков комментариев, поиск, правка чужих комментариев и других полей, перевод чужих задач, удаление (в том числе комментариев и связей), связи с типом вне `issue_links` и любые другие вызовы API невозможны; какая задача окажется на какой стороне связи, guard не сверяет (см. абзац о сторонах связи в разделе guard).
 
 Каждый исходящий HTTP-запрос проходит через guard (`http.RoundTripper`), который пропускает только:
 
@@ -10,7 +10,8 @@ MCP-сервер для Jira Data Center (`https://jira.example.com`), умею�
 - `GET <base_url>/rest/api/2/issue/<KEY>/comment/<ID>` без тела (для сверки автора; текст комментария наружу не возвращается) и `PUT <base_url>/rest/api/2/issue/<KEY>/comment/<ID>` с телом `{"body": "<текст>"}` только для комментариев, автор которых совпал с владельцем токена, — только при `tools.update_comment: true`;
 - `POST <base_url>/rest/api/2/issueLink` с телом ровно `{"type":{"name":…},"inwardIssue":{"key":…},"outwardIssue":{"key":…}}` — только при `tools.link_issues: true` и непустом `issue_links`;
 - `PUT <base_url>/rest/api/2/issue/<KEY>` с телом ровно `{"fields": {…}}`, где ключи `fields` — ID полей Jira из `update_fields` проекта задачи, — только при `tools.update_issue: true`;
-- `GET <base_url>/rest/api/2/myself` без тела — владелец токена, только при `tools.update_comment: true` или при `tools.create_issue: true` и `assign_to_self` хотя бы у одного проекта.
+- `GET <base_url>/rest/api/2/issue/<KEY>?fields=assignee` без тела, `GET <base_url>/rest/api/2/issue/<KEY>/transitions` без тела и `POST <base_url>/rest/api/2/issue/<KEY>/transitions` с телом ровно `{"transition":{"id":"<id>"}}` (только для задач проекта с `allow_transitions: true`, назначенных на владельца токена, и с `id` из ответа `GET …/transitions`) — только при `tools.transition_issue: true`;
+- `GET <base_url>/rest/api/2/myself` без тела — владелец токена, только при `tools.update_comment: true`, `tools.transition_issue: true` или при `tools.create_issue: true` и `assign_to_self` хотя бы у одного проекта.
 
 ## Установка и настройка
 
@@ -66,6 +67,7 @@ tools:
   update_comment: true
   link_issues: true
   update_issue: true
+  transition_issue: true
 
 fields:
   description: {jira: description,       kind: text}
@@ -86,6 +88,7 @@ projects:
         id: "11203"
         fields: [description, priority, labels, components, epic_link]
     update_fields: [epic_link]
+    allow_transitions: true
 
 attachments:
   dirs: [~/agent-out]
@@ -99,10 +102,11 @@ issue_links:
 ```
 
 - `secrets` — `env` (по умолчанию), `file` или `keychain` (только macOS), иначе `ErrSecretsMode`; `secrets_dir` и `keychain_path` — см. «Хранение токена».
-- `tools` — какие инструменты включены (см. «Инструмент»): `create_issue`, `attach_files`, `add_comment`, `update_comment`, `link_issues` и `update_issue`, по умолчанию все `false`. Должен быть включён хотя бы один. Выключенного инструмента нет в списке, и guard не пропускает его запросы.
+- `tools` — какие инструменты включены (см. «Инструмент»): `create_issue`, `attach_files`, `add_comment`, `update_comment`, `link_issues`, `update_issue` и `transition_issue`, по умолчанию все `false`. Должен быть включён хотя бы один. Выключенного инструмента нет в списке, и guard не пропускает его запросы.
 - `fields` — общий словарь полей для `create_issue` и `update_issue`: из него разрешаются поля типам задач (`issue_types[].fields`) и полям изменения (`update_fields`). Ключ — имя параметра инструмента `create_issue` и `update_issue` (см. «Инструмент»), `jira` — ID поля в Jira, `kind` — как значение превращается в JSON, `required` — поле обязательно у каждого типа, которому оно разрешено.
-- `projects` — разрешённые проекты для всех инструментов; у проекта для `create_issue` — разрешённые типы: имя (его передают в параметре `issue_type`), ID типа в Jira (строка в кавычках) и список полей из `fields`. `issue_types` и `assign_to_self` нужны только `create_issue`, `update_fields` — только `update_issue`: без них проект задаётся одним `key` и доступен только `attach_files`, `add_comment`, `update_comment` и `link_issues`, например `projects: [{key: PROJ}]`; проекта без `issue_types` в `create_issue` нет. У `add_comment` и `update_comment` других настроек нет.
+- `projects` — разрешённые проекты для всех инструментов; у проекта для `create_issue` — разрешённые типы: имя (его передают в параметре `issue_type`), ID типа в Jira (строка в кавычках) и список полей из `fields`. `issue_types` и `assign_to_self` нужны только `create_issue`, `update_fields` — только `update_issue`, `allow_transitions` — только `transition_issue`: без них проект задаётся одним `key` и доступен только `attach_files`, `add_comment`, `update_comment` и `link_issues`, например `projects: [{key: PROJ}]`; проекта без `issue_types` в `create_issue` нет. У `add_comment` и `update_comment` других настроек нет.
 - `update_fields` у проекта — ключи из `fields` (и встроенное `summary`), которые `update_issue` может менять у задач этого проекта; `required` при изменении не учитывается. Пример — `epic_link: {jira: customfield_10201, kind: issue_key}` в `fields` и `update_fields: [epic_link]` у PROJ: перенос задачи между эпиками и удаление из эпика. Проект без `update_fields` задаётся как обычно, но изменить у его задач ничего нельзя. При `update_issue` без `create_issue` проекту хватает `key` и `update_fields`, например `projects: [{key: PROJ, update_fields: [epic_link]}]` (или `projects: [{key: PROJ, update_fields: [summary]}]` без раздела `fields`).
+- `allow_transitions` (по умолчанию `false`) у проекта — разрешает `transition_issue` менять статус задач этого проекта, назначенных на владельца токена. Задаётся только вместе с `tools.transition_issue: true`.
 - `assign_to_self` (по умолчанию `false`) — назначать задачи проекта на владельца токена. Перед первым созданием такой задачи сервер узнаёт логин владельца запросом `GET /rest/api/2/myself`, запоминает его до конца работы процесса и передаёт в Jira `"assignee": {"name": "<логин>"}`. Без этого ключа сервер `assignee` не передаёт, и Jira ставит исполнителя по умолчанию для проекта. Указать другого исполнителя нельзя: параметра `assignee` у инструмента нет.
 - `summary` в `fields` не описывается: в `create_issue` это базовый параметр, обязательный всегда, а для `update_issue` имя `summary` указывается прямо в `update_fields` проекта.
 - `attachments` — правила вложений для `attach_files`; раздел обязателен при `tools.attach_files: true` и запрещён без него. `dirs` — каталоги, из которых можно прикладывать файлы (вместе с подкаталогами); `extensions` — разрешённые расширения, сравниваются без учёта регистра по последнему суффиксу имени (`scheme.drawio.png` — это `.png`); `max_bytes` — предельный размер одного файла в байтах.
@@ -128,6 +132,7 @@ issue_links:
 - `tools.attach_files: true` и раздел `attachments` — только вместе (`ErrAttachmentsSection`, `tools.attach_files and the attachments section must be set together`);
 - `tools.link_issues: true` и непустой раздел `issue_links` — только вместе (`ErrIssueLinksSection`, `tools.link_issues and a non-empty issue_links section must be set together`);
 - `tools.update_issue: true` и непустой `update_fields` хотя бы у одного проекта — только вместе (`ErrUpdateIssueFields`, `tools.update_issue and a non-empty update_fields in at least one project must be set together`);
+- `tools.transition_issue: true` и `allow_transitions: true` хотя бы у одного проекта — только вместе (`ErrTransitionProjects`, `tools.transition_issue and allow_transitions in at least one project must be set together`);
 - без `tools.create_issue: true` и без `tools.update_issue: true` `fields` пуст (`ErrFieldsSettings`, `fields are used only by tools.create_issue and tools.update_issue`);
 - без `tools.create_issue: true` у проектов нет `issue_types` и `assign_to_self: true`, а `assign_to_self: true` бывает только у проекта с `issue_types` (`ErrCreateIssueSettings`, `issue_types and assign_to_self are used only by tools.create_issue`);
 - `base_url` — абсолютный `https`-URL без userinfo (`user@`, `user:password@`), query и fragment; завершающий `/` отбрасывается;
@@ -174,7 +179,7 @@ macOS даёт доступ к элементу без диалога тольк
 
 ## Инструмент
 
-Инструменты включаются флагами раздела `tools`: `create_issue` — при `tools.create_issue: true`, `attach_files` — при `tools.attach_files: true`, `add_comment` — при `tools.add_comment: true`, `update_comment` — при `tools.update_comment: true`, `link_issues` — при `tools.link_issues: true`, `update_issue` — при `tools.update_issue: true`.
+Инструменты включаются флагами раздела `tools`: `create_issue` — при `tools.create_issue: true`, `attach_files` — при `tools.attach_files: true`, `add_comment` — при `tools.add_comment: true`, `update_comment` — при `tools.update_comment: true`, `link_issues` — при `tools.link_issues: true`, `update_issue` — при `tools.update_issue: true`, `transition_issue` — при `tools.transition_issue: true`.
 
 `create_issue`:
 
@@ -325,6 +330,27 @@ macOS даёт доступ к элементу без диалога тольк
 
 Повтор. Изменение идемпотентно: повторный вызов с теми же аргументами записывает в поля те же значения. Если Jira не подтвердила изменение (`jira.ErrUpdateUnconfirmed`, `the update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry`), его можно просто повторить. Остальные ошибки означают, что изменение не применено: `401` — выпустить новый токен, `StatusError` с `404` — задачи нет или нет прав на неё, `400` — Jira отклонила значение или поле (сообщение Jira — после статуса), отказ guard — запрос не отправлялся.
 
+`transition_issue` — только при `tools.transition_issue: true` (проекты — с `allow_transitions: true`):
+
+| Параметр | Тип | Обязательный |
+|---|---|---|
+| `issue_key` | строка, ключ задачи по шаблону `^[A-Z][A-Z0-9_]+-[1-9][0-9]*$` | да |
+| `status` | строка, не короче 1 символа | да |
+
+Переводит задачу проекта с `allow_transitions: true` в указанный целевой статус workflow, только если задача назначена на владельца токена. Перед отправкой перехода сервер узнаёт логин владельца (`GET /rest/api/2/myself`, с кэшированием на время работы процесса), проверяет исполнителя задачи (`GET /rest/api/2/issue/<KEY>?fields=assignee`), затем запрашивает доступные переходы (`GET /rest/api/2/issue/<KEY>/transitions`), находит переход с целевым статусом `to.name == status` (сначала точное совпадение, затем без учёта регистра) и отправляет `POST /rest/api/2/issue/<KEY>/transitions` с телом `{"transition":{"id":"<id>"}}`.
+
+Ответ при успехе: `{"key": "PROJ-7790", "status": "In Review", "url": "https://jira.example.com/browse/PROJ-7790"}`, где `status` — каноническое имя статуса из ответа Jira.
+
+Аргументы проверяются до запроса: сначала MCP SDK по схеме (шаблон `issue_key`, непустой `status`, отсутствие параметров вне схемы), затем инструмент (ошибки — `tools.Err…`):
+
+1. `issue_key` выглядит как `PROJ-123`, и `PROJ` есть в `projects` (`ErrIssueKeyInvalid`);
+2. у проекта стоит `allow_transitions: true` (`ErrProjectNotAllowed`);
+3. `status` не пуст после обрезки пробелов (`ErrFieldRequired`).
+
+Если задача не назначена на владельца токена — `jira.ErrIssueNotAssignedToSelf` (переходы не запрашиваются). Если целевой статус недоступен из текущего состояния — `jira.ErrTransitionNotAvailable` с перечислением доступных сейчас целевых статусов; если в один статус ведут несколько переходов — `jira.ErrTransitionAmbiguous`.
+
+Повтор. Если не удалось проверить исполнителя или список переходов (`jira.ErrTransitionCheckUnknown`), переход не отправлялся — вызов можно повторить. Если Jira не подтвердила сам переход (`jira.ErrTransitionUnconfirmed`), сначала проверить текущий статус задачи. Остальные ошибки означают, что статус не изменён: `401` — выпустить новый токен, `StatusError` с `404` — задачи нет или нет прав, `400` — Jira отклонила переход (например, требуется обязательное поле экрана перехода), отказ guard — запрос не отправлялся.
+
 ## Гарантии
 
 - Guard пропускает в сеть запрос на создание, только если выполнены все условия:
@@ -379,7 +405,13 @@ macOS даёт доступ к элементу без диалога тольк
   - `fields` — непустой объект, каждый ключ которого — ID поля Jira из `update_fields` проекта задачи (включая `summary`, если оно указано в `update_fields`).
 
   Значения полей guard не проверяет: их форму и `null` проверяет инструмент. Поэтому `update`, `transition`, `properties` и поля вне `update_fields` в запрос не попадают, а `DELETE` задачи и `PUT` на её подресурсы отклоняются. Как и у вложений, guard проверяет ключ задачи, а не её фактический проект.
-- Кроме создания, загрузки файлов, комментариев, правки собственных комментариев, связей и изменения задачи, guard пропускает только запрос владельца токена, и только если `tools.update_comment: true`, либо `tools.create_issue: true` и хотя бы у одного проекта `assign_to_self: true`:
+- Смену статуса задачи guard пропускает, только если `tools.transition_issue: true`, у проекта задачи стоит `allow_transitions: true` и выполнены все условия:
+  - для проверки исполнителя — `GET <путь base_url>/rest/api/2/issue/<KEY>?fields=assignee` без тела, строго с query `fields=assignee` (никакие другие параметры query не допускаются ни на этом, ни на остальных маршрутах); на ответ `200` guard буферизирует тело (до 1 MiB, при ошибке — `guard.ErrIssueAssigneeResponse`) и запоминает `fields.assignee.name` для `<KEY>` (при пустом/`null` `assignee`, сетевой ошибке, статусе не `200` или ошибке чтения тела прежняя запись удаляется);
+  - для списка переходов — `GET <путь base_url>/rest/api/2/issue/<KEY>/transitions` без query и без тела; на ответ `200` guard буферизирует тело (до 1 MiB, при ошибке — `guard.ErrTransitionsResponse`) и запоминает множество валидных `transition.id` для `<KEY>` (при пустом списке, сетевой ошибке, статусе не `200` или ошибке чтения тела прежняя запись удаляется);
+  - для самого перехода — `POST <путь base_url>/rest/api/2/issue/<KEY>/transitions` без query, только если известны владелец токена и исполнитель задачи `<KEY>`, они совпадают, тело (до 1 MiB) — JSON-объект ровно с ключом `transition`, внутри объект ровно с ключом `id` (непустая строка, без `fields`, `update`, `historyMetadata` и дубликатов ключей), и этот `id` входит в запомненный набор переходов для `<KEY>`. Проверка и сброс выполняются атомарно: после прохождения `POST` для `<KEY>` сбрасываются и запомненный набор переходов, и запомненный исполнитель, поэтому следующий переход требует свежих `GET ?fields=assignee` и `GET /transitions`.
+
+  Как и у вложений, guard проверяет ключ задачи, а не её фактический проект.
+- Кроме создания, загрузки файлов, комментариев, правки собственных комментариев, связей, изменения задачи и смены её статуса, guard пропускает только запрос владельца токена, и только если `tools.update_comment: true`, `tools.transition_issue: true` и хотя бы у одного проекта `allow_transitions: true`, либо `tools.create_issue: true` и хотя бы у одного проекта `assign_to_self: true`:
   - метод `GET`, путь — `<путь base_url>/rest/api/2/myself`; схема, хост, `Host`, кодирование пути и query — как у создания;
   - тела нет.
 
@@ -387,7 +419,7 @@ macOS даёт доступ к элементу без диалога тольк
 
   Иначе запрос отклоняется до отправки (`guard.ErrForbidden`). Поэтому `update` и `issuelinks` в запрос не попадают, и создание задачи не меняет другие задачи. Флаги `tools` guard проверяет сам, не полагаясь на валидацию конфига: при выключенном `create_issue` создание отклоняется, даже если у проектов заданы типы.
 - Отправляется ровно то тело, которое проверил guard, в том числе при повторной отправке внутри `net/http`. Исходное тело всегда закрывается.
-- Клиент не ходит по редиректам (`CheckRedirect` → `http.ErrUseLastResponse`), таймаут 30 с на запрос, в том числе на загрузку файла, повторов нет: ни создание, ни загрузка, ни добавление комментария, ни связь не идемпотентны; изменение задачи и правка комментария идемпотентны, но и их клиент сам не повторяет.
+- Клиент не ходит по редиректам (`CheckRedirect` → `http.ErrUseLastResponse`), таймаут 30 с на запрос, в том числе на загрузку файла, повторов нет: ни создание, ни загрузка, ни добавление комментария, ни связь, ни переход статуса не идемпотентны; изменение задачи и правка комментария идемпотентны, но и их клиент сам не повторяет.
 - Разбор ответа Jira (ошибки — `jira.Err…`, все тексты начинаются с `jira: `):
 
   | Ответ | Результат |
@@ -480,7 +512,22 @@ macOS даёт доступ к элементу без диалога тольк
   | сетевая ошибка или таймаут | `ErrUpdateUnconfirmed` с причиной |
   | отказ guard | `guard: forbidden: …`, запрос не отправлялся |
 
-  `ErrMaybeCreated` при загрузке, комментарии, связи и изменении не возникает никогда: она про создание задачи.
+  Ответ на смену статуса (`GET …/myself`, `GET …/issue/<KEY>?fields=assignee`, `GET …/issue/<KEY>/transitions`, `POST …/issue/<KEY>/transitions`):
+
+  | Этап и ответ | Результат |
+  |---|---|
+  | `GET …/myself` не `200`, без `name`, не JSON или сеть | `ErrTransitionCheckUnknown` (`401` → `ErrUnauthorized`, отказ guard → `guard: forbidden: …`); переход не отправлялся |
+  | `GET …/issue/<KEY>?fields=assignee` или `GET …/transitions`: `401` | `ErrUnauthorized` |
+  | `GET …/issue/<KEY>?fields=assignee` или `GET …/transitions`: `3xx`/`4xx`, кроме `401` | `StatusError` (`404` — задачи нет или нет прав) |
+  | `GET …/issue/<KEY>?fields=assignee` или `GET …/transitions`: `5xx`, неожиданный `2xx`, неполный/не JSON, сеть или `guard.ErrIssueAssigneeResponse`/`ErrTransitionsResponse` | `ErrTransitionCheckUnknown`; переход не отправлялся |
+  | `assignee == null` или `assignee != tokenOwner` | `ErrIssueNotAssignedToSelf`; переходы не запрашиваются |
+  | целевой статус не найден в `transitions` / найдено >1 перехода | `ErrTransitionNotAvailable` (со списком доступных статусов) / `ErrTransitionAmbiguous` |
+  | `POST …/transitions`: `204` | успех (`key`, `status`, `url`) |
+  | `POST …/transitions`: другой `2xx`, `5xx` или сеть | `ErrTransitionUnconfirmed` (проверить статус задачи перед повтором) |
+  | `POST …/transitions`: `401` / `3xx`/`4xx` | `ErrUnauthorized` / `StatusError` |
+  | отказ guard | `guard: forbidden: …`, запрос не отправлялся |
+
+  `ErrMaybeCreated` при загрузке, комментарии, правке комментария, связи, изменении и смене статуса не возникает никогда: она про создание задачи.
 
 - Токен не попадает в ответы, описание инструмента и stderr; в ошибках токена печатается только причина из хранилища (имя переменной, путь к файлу или ошибка связки), без значения.
 - В `serve` stdout занят протоколом MCP; в stderr попадает только ошибка, с которой `serve` завершился. Ошибки инструмента в stderr не пишутся: модель получает их ответом `tools/call`.
@@ -513,7 +560,7 @@ rm -f "$CONFIG"
 
 Ожидается:
 
-- `"id":2` — инструменты, включённые в `tools`: при конфиге выше — `add_comment`, `attach_files`, `create_issue`, `link_issues`, `update_comment` и `update_issue`; в описании `update_issue` — строка `- PROJ: epic_link (issue_key)`; в описании `create_issue` `Project PROJ (issues are assigned to the token owner, i.e. the user):` и строки `- Epic: …` и `- История: …`;
+- `"id":2` — инструменты, включённые в `tools`: при конфиге выше — `add_comment`, `attach_files`, `create_issue`, `link_issues`, `transition_issue`, `update_comment` и `update_issue`; в описании `update_issue` — строка `- PROJ: epic_link (issue_key)`; в описании `create_issue` `Project PROJ (issues are assigned to the token owner, i.e. the user):` и строки `- Epic: …` и `- История: …`;
 - `"id":3` — `isError: true`, текст `… enum: SECRET does not equal any of: [PROJ]`;
 - `"id":4` — `isError: true`, текст `tools: required field is empty: epic_name`;
 - `"id":5` — `isError: true`, текст `tools: update_issue needs at least one field besides issue_key: PROJ-1`.

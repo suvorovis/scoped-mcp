@@ -1581,6 +1581,468 @@ func TestUpdateIssueTransportError(t *testing.T) {
 	}
 }
 
+const (
+	transitionIssueKey    = "PROJ-7790"
+	transitionIssueURL    = jiraBaseURL + "/browse/PROJ-7790"
+	issueAssigneeAPIURL   = issueURL + "/PROJ-7790?fields=assignee"
+	issueTransitionsURL   = issueURL + "/PROJ-7790/transitions"
+	ownAssigneeJSON       = `{"id":"10001","key":"PROJ-7790","fields":{"assignee":{"name":"token.owner"}}}`
+	transitionsJSON       = `{"transitions":[{"id":"11","name":"Start Progress","to":{"name":"В работе"}},{"id":"21","name":"Send to Review","to":{"name":"In Review"}}]}`
+	startProgressPostBody = `{"transition":{"id":"11"}}`
+	inReviewPostBody      = `{"transition":{"id":"21"}}`
+)
+
+func TestTransitionIssue(t *testing.T) {
+	errNetwork := errors.New("connection reset")
+	tests := []struct {
+		name       string
+		baseURL    string
+		status     string
+		expect     func(t *testing.T, mockTransport *mocks.MockRoundTripper)
+		want       jira.TransitionResult
+		wantErr    error
+		wantNotErr error
+	}{
+		{
+			name:    "своя задача → GET myself, GET assignee, GET transitions, POST transition, 204 — успех",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, transitionsJSON), nil),
+					expectJSONPost(t, mockTransport, issueTransitionsURL, startProgressPostBody).Return(emptyResponse(http.StatusNoContent), nil),
+				)
+			},
+			want: jira.TransitionResult{Key: transitionIssueKey, URL: transitionIssueURL, Status: "В работе"},
+		},
+		{
+			name:    "поиск целевого статуса без учёта регистра возвращает каноническое имя из Jira",
+			baseURL: jiraBaseURL,
+			status:  "in review",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, transitionsJSON), nil),
+					expectJSONPost(t, mockTransport, issueTransitionsURL, inReviewPostBody).Return(emptyResponse(http.StatusNoContent), nil),
+				)
+			},
+			want: jira.TransitionResult{Key: transitionIssueKey, URL: transitionIssueURL, Status: "In Review"},
+		},
+		{
+			name:    "кириллический статус без учёта регистра и пробелы по краям",
+			baseURL: jiraBaseURL,
+			status:  "  в работе  ",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, transitionsJSON), nil),
+					expectJSONPost(t, mockTransport, issueTransitionsURL, startProgressPostBody).Return(emptyResponse(http.StatusNoContent), nil),
+				)
+			},
+			want: jira.TransitionResult{Key: transitionIssueKey, URL: transitionIssueURL, Status: "В работе"},
+		},
+		{
+			name:    "точное совпадение по регистру приоритетнее case-fold",
+			baseURL: jiraBaseURL,
+			status:  "In Review",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				mixedCase := `{"transitions":[{"id":"20","name":"Lower","to":{"name":"in review"}},{"id":"21","name":"Exact","to":{"name":"In Review"}}]}`
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, mixedCase), nil),
+					expectJSONPost(t, mockTransport, issueTransitionsURL, inReviewPostBody).Return(emptyResponse(http.StatusNoContent), nil),
+				)
+			},
+			want: jira.TransitionResult{Key: transitionIssueKey, URL: transitionIssueURL, Status: "In Review"},
+		},
+		{
+			name:    "base_url с путём → путь во всех запросах и ссылке",
+			baseURL: jiraBaseURL + "/jira",
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				prefix := jiraBaseURL + "/jira/rest/api/2"
+				gomock.InOrder(
+					expectGet(t, mockTransport, prefix+"/myself").Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, prefix+"/issue/PROJ-7790?fields=assignee").Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, prefix+"/issue/PROJ-7790/transitions").Return(jsonResponse(http.StatusOK, transitionsJSON), nil),
+					expectJSONPost(t, mockTransport, prefix+"/issue/PROJ-7790/transitions", startProgressPostBody).Return(emptyResponse(http.StatusNoContent), nil),
+				)
+			},
+			want: jira.TransitionResult{Key: transitionIssueKey, URL: jiraBaseURL + "/jira/browse/PROJ-7790", Status: "В работе"},
+		},
+		{
+			name:    "задача назначена на другого → ErrIssueNotAssignedToSelf, transitions не запрашиваются",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, `{"fields":{"assignee":{"name":"someone.else"}}}`), nil),
+				)
+			},
+			wantErr: jira.ErrIssueNotAssignedToSelf,
+		},
+		{
+			name:    "задача не назначена (assignee null) → ErrIssueNotAssignedToSelf",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, `{"fields":{"assignee":null}}`), nil),
+				)
+			},
+			wantErr: jira.ErrIssueNotAssignedToSelf,
+		},
+		{
+			name:    "целевой статус недоступен из текущего состояния → ErrTransitionNotAvailable",
+			baseURL: jiraBaseURL,
+			status:  "Merged",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, transitionsJSON), nil),
+				)
+			},
+			wantErr: jira.ErrTransitionNotAvailable,
+		},
+		{
+			name:    "несколько переходов ведут в один статус → ErrTransitionAmbiguous",
+			baseURL: jiraBaseURL,
+			status:  "Done",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				ambiguous := `{"transitions":[{"id":"31","name":"Close","to":{"name":"Done"}},{"id":"32","name":"Reject","to":{"name":"Done"}}]}`
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, ambiguous), nil),
+				)
+			},
+			wantErr: jira.ErrTransitionAmbiguous,
+		},
+		{
+			name:    "GET myself 401 → ErrUnauthorized",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				expectTokenOwnerLookup(t, mockTransport).Return(emptyResponse(http.StatusUnauthorized), nil)
+			},
+			wantErr:    jira.ErrUnauthorized,
+			wantNotErr: jira.ErrTransitionCheckUnknown,
+		},
+		{
+			name:    "GET myself 500 → ErrTransitionCheckUnknown и StatusError",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusInternalServerError, `{"errorMessages":["Down"]}`), nil)
+			},
+			wantErr: errors.Join(jira.ErrTransitionCheckUnknown, &jira.StatusError{
+				StatusCode: http.StatusInternalServerError,
+				Messages:   []string{"Down"},
+			}),
+			wantNotErr: jira.ErrTokenOwnerUnknown,
+		},
+		{
+			name:    "GET assignee 404 → StatusError",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusNotFound, `{"errorMessages":["Issue Does Not Exist"]}`), nil),
+				)
+			},
+			wantErr:    &jira.StatusError{StatusCode: http.StatusNotFound, Messages: []string{"Issue Does Not Exist"}},
+			wantNotErr: jira.ErrTransitionCheckUnknown,
+		},
+		{
+			name:    "GET assignee 204 (неожиданный 2xx) → ErrTransitionCheckUnknown",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(emptyResponse(http.StatusNoContent), nil),
+				)
+			},
+			wantErr: jira.ErrTransitionCheckUnknown,
+		},
+		{
+			name:    "GET assignee без fields → ErrTransitionCheckUnknown",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, `{"id":"10001"}`), nil),
+				)
+			},
+			wantErr:    jira.ErrTransitionCheckUnknown,
+			wantNotErr: jira.ErrIssueNotAssignedToSelf,
+		},
+		{
+			name:    "GET assignee без ключа assignee в fields → ErrTransitionCheckUnknown",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, `{"fields":{}}`), nil),
+				)
+			},
+			wantErr:    jira.ErrTransitionCheckUnknown,
+			wantNotErr: jira.ErrIssueNotAssignedToSelf,
+		},
+		{
+			name:    "GET assignee с объектом без name → ErrTransitionCheckUnknown",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, `{"fields":{"assignee":{"displayName":"Owner"}}}`), nil),
+				)
+			},
+			wantErr:    jira.ErrTransitionCheckUnknown,
+			wantNotErr: jira.ErrIssueNotAssignedToSelf,
+		},
+		{
+			name:    "GET assignee не JSON → ErrTransitionCheckUnknown",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(htmlResponse(http.StatusOK, `<html>login</html>`), nil),
+				)
+			},
+			wantErr: jira.ErrTransitionCheckUnknown,
+		},
+		{
+			name:    "GET assignee ErrIssueAssigneeResponse от guard → ErrTransitionCheckUnknown",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(nil, guard.ErrIssueAssigneeResponse),
+				)
+			},
+			wantErr: errors.Join(jira.ErrTransitionCheckUnknown, guard.ErrIssueAssigneeResponse),
+		},
+		{
+			name:    "GET assignee отказ guard → проходит как есть",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(nil, guard.ErrForbidden),
+				)
+			},
+			wantErr:    guard.ErrForbidden,
+			wantNotErr: jira.ErrTransitionCheckUnknown,
+		},
+		{
+			name:    "GET transitions пустой массив → ErrTransitionNotAvailable",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, `{"transitions":[]}`), nil),
+				)
+			},
+			wantErr:    jira.ErrTransitionNotAvailable,
+			wantNotErr: jira.ErrTransitionCheckUnknown,
+		},
+		{
+			name:    "GET transitions без ключа transitions → ErrTransitionCheckUnknown",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, `{}`), nil),
+				)
+			},
+			wantErr:    jira.ErrTransitionCheckUnknown,
+			wantNotErr: jira.ErrTransitionNotAvailable,
+		},
+		{
+			name:    "GET transitions с непустым списком без валидных id и to.name → ErrTransitionCheckUnknown",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, `{"transitions":[{"name":"Broken"},{"id":"11"}]}`), nil),
+				)
+			},
+			wantErr:    jira.ErrTransitionCheckUnknown,
+			wantNotErr: jira.ErrTransitionNotAvailable,
+		},
+		{
+			name:    "GET transitions 404 → StatusError",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusNotFound, `{"errorMessages":["Issue Does Not Exist"]}`), nil),
+				)
+			},
+			wantErr:    &jira.StatusError{StatusCode: http.StatusNotFound, Messages: []string{"Issue Does Not Exist"}},
+			wantNotErr: jira.ErrTransitionCheckUnknown,
+		},
+		{
+			name:    "GET transitions 401 → ErrUnauthorized",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(emptyResponse(http.StatusUnauthorized), nil),
+				)
+			},
+			wantErr:    jira.ErrUnauthorized,
+			wantNotErr: jira.ErrTransitionCheckUnknown,
+		},
+		{
+			name:    "GET transitions 500 → ErrTransitionCheckUnknown и StatusError",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusInternalServerError, `{"errorMessages":["DB down"]}`), nil),
+				)
+			},
+			wantErr: errors.Join(jira.ErrTransitionCheckUnknown, &jira.StatusError{
+				StatusCode: http.StatusInternalServerError,
+				Messages:   []string{"DB down"},
+			}),
+		},
+		{
+			name:    "GET transitions ErrTransitionsResponse от guard → ErrTransitionCheckUnknown",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(nil, guard.ErrTransitionsResponse),
+				)
+			},
+			wantErr: errors.Join(jira.ErrTransitionCheckUnknown, guard.ErrTransitionsResponse),
+		},
+		{
+			name:    "POST transition 200 (неожиданный 2xx) → ErrTransitionUnconfirmed",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, transitionsJSON), nil),
+					expectJSONPost(t, mockTransport, issueTransitionsURL, startProgressPostBody).Return(emptyResponse(http.StatusOK), nil),
+				)
+			},
+			wantErr: jira.ErrTransitionUnconfirmed,
+		},
+		{
+			name:    "POST transition 400 (обязательное поле на переходе) → StatusError",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, transitionsJSON), nil),
+					expectJSONPost(t, mockTransport, issueTransitionsURL, startProgressPostBody).Return(jsonResponse(http.StatusBadRequest, `{"errors":{"resolution":"Resolution is required."}}`), nil),
+				)
+			},
+			wantErr:    &jira.StatusError{StatusCode: http.StatusBadRequest, FieldErrors: map[string]string{"resolution": "Resolution is required."}},
+			wantNotErr: jira.ErrTransitionUnconfirmed,
+		},
+		{
+			name:    "POST transition 500 → ErrTransitionUnconfirmed и StatusError",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, transitionsJSON), nil),
+					expectJSONPost(t, mockTransport, issueTransitionsURL, startProgressPostBody).Return(jsonResponse(http.StatusInternalServerError, `{"errorMessages":["DB down"]}`), nil),
+				)
+			},
+			wantErr: errors.Join(jira.ErrTransitionUnconfirmed, &jira.StatusError{
+				StatusCode: http.StatusInternalServerError,
+				Messages:   []string{"DB down"},
+			}),
+		},
+		{
+			name:    "POST transition сетевая ошибка → ErrTransitionUnconfirmed с причиной",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, transitionsJSON), nil),
+					expectJSONPost(t, mockTransport, issueTransitionsURL, startProgressPostBody).Return(nil, errNetwork),
+				)
+			},
+			wantErr:    errors.Join(jira.ErrTransitionUnconfirmed, errNetwork),
+			wantNotErr: guard.ErrForbidden,
+		},
+		{
+			name:    "POST transition отказ guard → проходит как есть",
+			baseURL: jiraBaseURL,
+			status:  "В работе",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, issueAssigneeAPIURL).Return(jsonResponse(http.StatusOK, ownAssigneeJSON), nil),
+					expectGet(t, mockTransport, issueTransitionsURL).Return(jsonResponse(http.StatusOK, transitionsJSON), nil),
+					expectJSONPost(t, mockTransport, issueTransitionsURL, startProgressPostBody).Return(nil, guard.ErrForbidden),
+				)
+			},
+			wantErr:    guard.ErrForbidden,
+			wantNotErr: jira.ErrTransitionUnconfirmed,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockTransport := mocks.NewMockRoundTripper(gomock.NewController(t))
+			tt.expect(t, mockTransport)
+
+			got, err := jira.New(tt.baseURL, token, mockTransport).TransitionIssue(t.Context(), transitionIssueKey, tt.status)
+
+			require.Equal(t, tt.want, got)
+			requireMatchingError(t, tt.wantErr, err)
+			if tt.wantNotErr != nil {
+				require.NotErrorIs(t, err, tt.wantNotErr)
+			}
+			require.NotErrorIs(t, err, jira.ErrMaybeCreated)
+		})
+	}
+}
+
 func TestStatusErrorText(t *testing.T) {
 	tests := []struct {
 		name string

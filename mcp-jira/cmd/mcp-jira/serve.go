@@ -44,6 +44,7 @@ func newServer(cfg config.Config, configPath, token string, nextTransport http.R
 		CommentUpdater: jiraClient,
 		Linker:         jiraClient,
 		Updater:        jiraClient,
+		Transitioner:   jiraClient,
 	}
 	tools.New(clients, cfg, configPath).Register(mcpServer)
 	return mcpServer, nil

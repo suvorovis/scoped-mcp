@@ -21,6 +21,7 @@ const (
 	paramBody      = "body"
 	paramRelation  = "relation"
 	paramTargetKey = "target_key"
+	paramStatus    = "status"
 )
 
 const linkReading = paramIssueKey + " " + paramRelation + " " + paramTargetKey
@@ -384,6 +385,35 @@ func projectsWithUpdateFields(cfg config.Config) []config.Project {
 	return slices.DeleteFunc(slices.Clone(cfg.Projects), func(project config.Project) bool {
 		return len(project.UpdateFields) == 0
 	})
+}
+
+func projectsWithTransitions(cfg config.Config) []config.Project {
+	return slices.DeleteFunc(slices.Clone(cfg.Projects), func(project config.Project) bool {
+		return !project.AllowTransitions
+	})
+}
+
+func TransitionIssueInputSchema() *jsonschema.Schema {
+	statusMinLength := 1
+	return &jsonschema.Schema{
+		Type: "object",
+		Properties: map[string]*jsonschema.Schema{
+			paramIssueKey: issueKeySchema("Key of the issue to transition, e.g. PROJ-123"),
+			paramStatus:   {Type: "string", MinLength: &statusMinLength, Description: "Target workflow status name, e.g. In Progress or In Review"},
+		},
+		Required:             []string{paramIssueKey, paramStatus},
+		AdditionalProperties: noAdditionalProperties(),
+	}
+}
+
+func TransitionIssueDescription(cfg config.Config) string {
+	transitionProjects := projectsWithTransitions(cfg)
+	var text strings.Builder
+	fmt.Fprintf(&text, "Transition an existing Jira issue in %s to a target workflow status. Only issues assigned to the token owner can be transitioned.\n", cfg.BaseURL)
+	writeIssueKeyRule(&text, transitionProjects, "key of an issue", paramIssueKey)
+	fmt.Fprintf(&text, "%s: name of the target status available in the issue's workflow (matched case-insensitively); if unavailable, the error lists the currently available target statuses.\n", paramStatus)
+	text.WriteString("If the error says the transition was sent but Jira did not confirm it, check the issue status before retrying.")
+	return text.String()
 }
 
 func projectKeysOf(projects []config.Project) []string {

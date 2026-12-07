@@ -144,6 +144,7 @@ func mockClients(ctrl *gomock.Controller) tools.Clients {
 		CommentUpdater: mocks.NewMockCommentUpdater(ctrl),
 		Linker:         mocks.NewMockLinker(ctrl),
 		Updater:        mocks.NewMockUpdater(ctrl),
+		Transitioner:   mocks.NewMockTransitioner(ctrl),
 	}
 }
 
@@ -262,6 +263,20 @@ func withOnlyUpdateIssueEnabled() config.Config {
 	return cfg
 }
 
+func withTransitionIssue() config.Config {
+	cfg := toolConfig
+	cfg.Tools.TransitionIssue = true
+	cfg.Projects = slices.Clone(toolConfig.Projects)
+	cfg.Projects[0].AllowTransitions = true
+	return cfg
+}
+
+func withOnlyTransitionIssueEnabled() config.Config {
+	cfg := withTransitionIssue()
+	cfg.Tools.CreateIssue = false
+	return cfg
+}
+
 func withAllTools() config.Config {
 	cfg := withUpdateIssue()
 	cfg.Tools.AttachFiles = true
@@ -270,6 +285,8 @@ func withAllTools() config.Config {
 	cfg.Tools.UpdateComment = true
 	cfg.Tools.LinkIssues = true
 	cfg.IssueLinks = allowedIssueLinks
+	cfg.Tools.TransitionIssue = true
+	cfg.Projects[0].AllowTransitions = true
 	return cfg
 }
 
@@ -304,6 +321,11 @@ func TestRegisterListsToolsWithConfigSchemas(t *testing.T) {
 		Description: tools.UpdateIssueDescription(withUpdateIssue()),
 		InputSchema: tools.UpdateIssueInputSchema(withUpdateIssue()),
 	}
+	transitionIssueTool := &mcp.Tool{
+		Name:        tools.TransitionIssueToolName,
+		Description: tools.TransitionIssueDescription(withTransitionIssue()),
+		InputSchema: tools.TransitionIssueInputSchema(),
+	}
 	tests := []struct {
 		name      string
 		cfg       config.Config
@@ -321,7 +343,9 @@ func TestRegisterListsToolsWithConfigSchemas(t *testing.T) {
 		{name: "включён только link_issues", cfg: withOnlyLinkIssuesEnabled(), wantTools: []*mcp.Tool{linkIssuesTool}},
 		{name: "включены create_issue и update_issue", cfg: withUpdateIssue(), wantTools: []*mcp.Tool{createIssueTool, updateIssueTool}},
 		{name: "включён только update_issue", cfg: withOnlyUpdateIssueEnabled(), wantTools: []*mcp.Tool{updateIssueTool}},
-		{name: "включены все шесть инструментов", cfg: withAllTools(), wantTools: []*mcp.Tool{addCommentTool, attachFilesTool, createIssueTool, linkIssuesTool, updateCommentTool, updateIssueTool}},
+		{name: "включены create_issue и transition_issue", cfg: withTransitionIssue(), wantTools: []*mcp.Tool{createIssueTool, transitionIssueTool}},
+		{name: "включён только transition_issue", cfg: withOnlyTransitionIssueEnabled(), wantTools: []*mcp.Tool{transitionIssueTool}},
+		{name: "включены все семь инструментов", cfg: withAllTools(), wantTools: []*mcp.Tool{addCommentTool, attachFilesTool, createIssueTool, linkIssuesTool, transitionIssueTool, updateCommentTool, updateIssueTool}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

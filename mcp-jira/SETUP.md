@@ -50,7 +50,7 @@ mkdir -p ~/.config/mcp-jira && chmod 700 ~/.config/mcp-jira
 base_url: https://jira.example.com
 secrets: keychain
 
-tools: {create_issue: true, attach_files: true, add_comment: true, update_comment: true, link_issues: true, update_issue: true}
+tools: {create_issue: true, attach_files: true, add_comment: true, update_comment: true, link_issues: true, update_issue: true, transition_issue: true}
 
 fields:
   description: {jira: description,       kind: text}
@@ -71,6 +71,7 @@ projects:
         id: "11203"
         fields: [description, priority, labels, components, epic_link]
     update_fields: [epic_link]
+    allow_transitions: true
 
 attachments:
   dirs: [~/agent-out]
@@ -87,7 +88,7 @@ cat ~/.config/mcp-jira/config.yaml
 
 Пути хранилищ по умолчанию — `~/.config/mcp-jira/secrets` для `file` и `~/Library/Keychains/scoped-mcp.keychain-db` для `keychain` (общая связка с другими MCP-серверами scoped-mcp); другой путь задаётся ключом `secrets_dir` или `keychain_path`. Ключа `token_path` больше нет: конфиг с ним не загружается (`config: malformed YAML`), переход — в разделе «Переход с env или token_path на keychain».
 
-Раздел `tools` включает инструменты: `create_issue` — создание задач, `attach_files` — вложения, `add_comment` — комментарии, `update_comment` — правка своих комментариев, `link_issues` — связи, `update_issue` — изменение полей из `update_fields`; все — для задач проектов из `projects`. Хотя бы один должен быть включён. **Конфиг без раздела `tools` после обновления mcp-jira не загружается** (`config: tools must enable at least one tool`): в старый конфиг добавить раздел `tools` руками — команда выше существующий конфиг не трогает: `tools: {create_issue: true, attach_files: true}`, если в конфиге уже есть раздел `attachments`, иначе `tools: {create_issue: true}` (`attach_files: true` без раздела `attachments` не загружается). Это возвращает только прежние инструменты; комментарии, правка своих комментариев, связи и изменение полей — отдельное явное включение: дописать в `tools` `add_comment: true` и/или `update_comment: true`; для связей — `link_issues: true` и раздел `issue_links`; для изменения — `update_issue: true` и `update_fields` у проекта.
+Раздел `tools` включает инструменты: `create_issue` — создание задач, `attach_files` — вложения, `add_comment` — комментарии, `update_comment` — правка своих комментариев, `link_issues` — связи, `update_issue` — изменение полей из `update_fields`, `transition_issue` — смена статуса своих задач в проектах с `allow_transitions: true`; все — для задач проектов из `projects`. Хотя бы один должен быть включён. **Конфиг без раздела `tools` после обновления mcp-jira не загружается** (`config: tools must enable at least one tool`): в старый конфиг добавить раздел `tools` руками — команда выше существующий конфиг не трогает: `tools: {create_issue: true, attach_files: true}`, если в конфиге уже есть раздел `attachments`, иначе `tools: {create_issue: true}` (`attach_files: true` без раздела `attachments` не загружается). Это возвращает только прежние инструменты; комментарии, правка своих комментариев, связи, изменение полей и смена статуса — отдельное явное включение: дописать в `tools` `add_comment: true` и/или `update_comment: true`; для связей — `link_issues: true` и раздел `issue_links`; для изменения — `update_issue: true` и `update_fields` у проекта; для смены статуса — `transition_issue: true` и `allow_transitions: true` у проекта.
 
 `assign_to_self: true` назначает создаваемые задачи на владельца токена, то есть на вас. Без него Jira ставит исполнителя по умолчанию для проекта — в PROJ это другой человек. Если конфиг был создан раньше, команда выше его не тронет: строку добавить руками.
 
@@ -96,6 +97,8 @@ cat ~/.config/mcp-jira/config.yaml
 Раздел `issue_links` задаёт фразы `relation`, которые модель передаёт в `link_issues`, и тип связи Jira за каждой: `type` — имя типа связи; `direction: outward` — фраза совпадает с outward-описанием типа (у `Blocks` — «blocks»: `issue_key` блокирует `target_key`), `direction: inward` — с inward-описанием («is blocked by»: `issue_key` заблокирована `target_key`). У симметричного `Relates` направление ни на что не влияет, пишите `outward`. Описания типов: у `Blocks` outward — «blocks», inward — «is blocked by»; у `Relates` обе стороны — «relates to». `tools.link_issues: true` и непустой раздел `issue_links` задаются только вместе. Если конфиг был создан раньше, флаг и раздел добавить руками.
 
 `update_fields: [epic_link]` у PROJ разрешает `update_issue` менять у задач PROJ поле `epic_link` (Epic Link, `customfield_10201`): переносить задачу в другой эпик и убирать из эпика. Ключи `update_fields` берутся из того же словаря `fields`, что и поля типов (плюс встроенный ключ `summary`, который в `fields` не описывается): `fields` общий для `create_issue` и `update_issue`. `tools.update_issue: true` и непустой `update_fields` хотя бы у одного проекта задаются только вместе. Ключ `issue_key` в `fields` зарезервирован: это параметр `update_issue` с ключом изменяемой задачи. Если конфиг был создан раньше, флаг и `update_fields` добавить руками.
+
+`allow_transitions: true` у PROJ разрешает `transition_issue` переводить задачи PROJ в любой доступный по workflow статус, если задача назначена на владельца токена. `tools.transition_issue: true` и `allow_transitions: true` хотя бы у одного проекта задаются только вместе. Если конфиг был создан раньше, флаг в `tools` и `allow_transitions: true` у нужных проектов добавить руками.
 
 Чтобы разрешить другой проект, тип, поле или отношение:
 
@@ -175,7 +178,7 @@ mcp-jira serve </dev/null && echo OK
   sleep 3; } | mcp-jira serve
 ```
 
-Приходят две строки JSON; во второй (`"id":2`) — инструменты `add_comment`, `attach_files`, `create_issue`, `link_issues`, `update_comment` и `update_issue`; в описании `create_issue` перечислены `PROJ`, `Epic`, `История`, в описании `attach_files` — `PROJ`, каталог `out` и расширения, в описании `add_comment` и `update_comment` — `PROJ`, в описании `link_issues` — фразы `blocks`, `is blocked by`, `relates to`, в описании `update_issue` — строка `- PROJ: epic_link (issue_key)`. `sleep` держит stdin открытым: на конце ввода MCP SDK закрывает соединение, и ответы на ещё не обработанные запросы теряются.
+Приходят две строки JSON; во второй (`"id":2`) — инструменты `add_comment`, `attach_files`, `create_issue`, `link_issues`, `transition_issue`, `update_comment` и `update_issue`; в описании `create_issue` перечислены `PROJ`, `Epic`, `История`, в описании `attach_files` — `PROJ`, каталог `out` и расширения, в описании `add_comment` и `update_comment` — `PROJ`, в описании `link_issues` — фразы `blocks`, `is blocked by`, `relates to`, в описании `transition_issue` — `PROJ`, в описании `update_issue` — строка `- PROJ: epic_link (issue_key)`. `sleep` держит stdin открытым: на конце ввода MCP SDK закрывает соединение, и ответы на ещё не обработанные запросы теряются.
 
 ## 6. Подключить к Claude Code
 
@@ -234,12 +237,13 @@ cd <путь к проекту> && claude
 4. **Комментарии.** Попросить: «добавь к задаче из пункта 1 комментарий "h3. Проверка\n*mcp-jira* работает"». В ответе — `id` и `url`; ссылка открывает задачу на этом комментарии, заголовок и жирный текст отрисованы. Затем попросить: «обнови комментарий `<id>` у задачи из пункта 1: "h3. Проверка\n*update_comment* работает"» — в Jira текст комментария заменён. Затем попросить изменить чужой комментарий (если есть в PROJ) — ошибка `comment belongs to another user, only your own comments can be updated`, комментарий не тронут. Затем попросить прокомментировать задачу другого проекта (например, `OTHER-1`) — ошибка `issue key must look like PROJ-123 and belong to an allowed project`, в Jira ничего не добавлено.
 5. **Связи.** Попросить: «сделай так, чтобы Epic из пункта 1 блокировал Историю из пункта 1». В ответе — `url` Epic'а; в Jira в блоке Issue Links у Epic'а видно `blocks <История>`, у Истории — `is blocked by <Epic>`. Если стороны перепутаны, значит, отображение сторон связи в сервере неверно — сообщить владельцу mcp-jira. Затем попросить связать Epic с задачей другого проекта (например, `OTHER-1`) — ошибка `issue key must look like PROJ-123 and belong to an allowed project`, в Jira ничего не связано. Лишние связи удалить в Jira руками.
 6. **Эпики.** Создать второй Epic (как в пункте 1) и попросить: «перенеси PROJ-… (История из пункта 1) в эпик PROJ-… (второй Epic)». В ответе — `key` и `url` Истории; в Jira у неё в поле Epic Link — второй Epic. Затем попросить: «убери PROJ-… из эпика» — модель передаёт `epic_link: null`, в Jira поле Epic Link пустое. Затем попросить перенести задачу в эпик другого проекта (например, `OTHER-1`) — ошибка `issue key must look like PROJ-123 and belong to an allowed project`, а изменить у задачи другое поле (например, приоритет) — модель откажется сама или получит ошибку `unexpected additional properties`; в Jira ничего не изменено.
+7. **Смена статуса.** Попросить перевести Историю из пункта 1 (она назначена на вас) в статус «В работе» (или следующий доступный по workflow). В ответе — `key`, `status` и `url`; в Jira статус изменился. Попросить перевести задачу, назначенную на другого пользователя, — ошибка `issue is not assigned to you, only issues assigned to the token owner can be transitioned`, статус не изменился.
 
 ## 8. Как просить Claude создать задачу
 
 Обычным текстом: «создай Epic в PROJ про …», «заведи История в PROJ под эпиком PROJ-7630 …». Обязательные поля (у Epic — `priority` и `epic_name`, у «История» — `priority`) модель видит в описании инструмента; если их нет в просьбе, она переспросит или получит ошибку `required field is empty`.
 
-Сервер только создаёт задачи, прикладывает к ним файлы, добавляет и правит свои комментарии, связывает задачи отношениями из конфига и меняет поля из `update_fields`: прочитать задачу, изменить у неё поля вне `update_fields`, изменить чужой комментарий, удалить комментарий или изменить/удалить связь он не может — для чтения есть MCP `jira-readonly`. Сервер не повторяет запрос сам: если ответ говорит, что задача могла быть создана, сначала найти её в Jira.
+Сервер только создаёт задачи, прикладывает к ним файлы, добавляет и правит свои комментарии, связывает задачи отношениями из конфига, меняет поля из `update_fields` и меняет статус своих задач в проектах с `allow_transitions: true`: прочитать описание задачи, изменить у неё поля вне `update_fields`, перевести чужую задачу, изменить чужой комментарий, удалить комментарий или изменить/удалить связь он не может — для чтения есть MCP `jira-readonly`. Сервер не повторяет запрос сам: если ответ говорит, что задача могла быть создана, сначала найти её в Jira.
 
 ## 9. Как просить Claude приложить файл
 
@@ -268,6 +272,10 @@ Jira не отсеивает повторы при добавлении: пов�
 Обычным текстом, с ключом задачи и ключом эпика: «перенеси PROJ-7790 в эпик PROJ-7630», «положи PROJ-7790 под эпик PROJ-7630»; убрать из эпика — «убери PROJ-7790 из эпика». Модель передаёт `issue_key` и `epic_link` — ключ эпика или `null`. Задача — любая задача PROJ, в том числе чужая; эпик — задача PROJ. Остальные поля задачи не меняются.
 
 Изменение идемпотентно: если ответ говорит, что Jira не подтвердила изменение, просьбу можно просто повторить.
+
+## 13. Как просить Claude поменять статус задачи
+
+Обычным текстом, с ключом задачи и целевым статусом: «переведи PROJ-7790 в In Review», «переведи PROJ-7790 в работу». Переводить можно только задачи проектов с `allow_transitions: true`, назначенные на владельца токена. Если указанный статус недоступен из текущего состояния, ошибка перечислит доступные сейчас целевые статусы. Если ответ говорит, что Jira не подтвердила переход, сначала проверить статус задачи.
 
 ## Изменить проекты, типы, поля, вложения или отношения
 
@@ -352,13 +360,14 @@ security unlock-keychain ~/Library/Keychains/scoped-mcp.keychain-db
 | `scoped-jira` в `/mcp` — failed | `mcp-jira serve </dev/null` в терминале покажет ошибку конфига или токена. |
 | `read config: open …: no such file or directory` | Конфига нет: шаг 2, или путь в `--config` неверен. |
 | `config: malformed YAML` / `config: …` с описанием правила | Ошибка в конфиге: правила валидации — в README; сверить с шагом 2. Частые случаи: `base_url` с `user@` в адресе, оставшийся ключ `token_path` (раздел «Переход с env или token_path на keychain»), поле `assignee` в `fields` (исполнителя ставит `assign_to_self`), поле с ключом `issue_key` в `fields` (`config: field key is reserved`: это параметр `update_issue`), ключ в `update_fields`, которого нет в `fields` (кроме встроенного `summary`). |
-| `config: tools must enable at least one tool` | В конфиге нет раздела `tools` (конфиг создан до его появления) или все флаги выключены: добавить `tools: {create_issue: true, attach_files: true}`, если в конфиге есть раздел `attachments`, иначе `tools: {create_issue: true}` — прежние инструменты; комментарии, правка своих комментариев, связи и изменение полей включаются отдельно: `add_comment: true`, `update_comment: true`, `link_issues: true` с разделом `issue_links`, `update_issue: true` и `update_fields` у проекта (шаг 2). |
+| `config: tools must enable at least one tool` | В конфиге нет раздела `tools` (конфиг создан до его появления) или все флаги выключены: добавить `tools: {create_issue: true, attach_files: true}`, если в конфиге есть раздел `attachments`, иначе `tools: {create_issue: true}` — прежние инструменты; комментарии, правка своих комментариев, связи, изменение полей и смена статуса включаются отдельно: `add_comment: true`, `update_comment: true`, `link_issues: true` с разделом `issue_links`, `update_issue: true` и `update_fields` у проекта, `transition_issue: true` и `allow_transitions: true` у проекта (шаг 2). |
 | `config: tools.attach_files and the attachments section must be set together` | Есть `attach_files: true`, но нет раздела `attachments`, или наоборот: добавить недостающее или убрать оба (шаг 2). |
 | `config: tools.link_issues and a non-empty issue_links section must be set together` | Есть `link_issues: true`, но раздел `issue_links` пуст или отсутствует, или наоборот: добавить недостающее или убрать оба (шаг 2). |
 | `config: issue_links relation must be non-empty, without surrounding spaces and unique` | Фраза `relation` пустая, с пробелами по краям или повторяется: поправить `issue_links` (шаг 2). |
 | `config: issue_links type must be non-empty` | У строки `issue_links` нет `type`: указать имя типа связи Jira (шаг 2). |
 | `config: issue_links direction must be outward or inward` | `direction` не `outward` и не `inward`: поправить `issue_links` (шаг 2). |
 | `config: tools.update_issue and a non-empty update_fields in at least one project must be set together` | Есть `update_issue: true`, но ни у одного проекта нет непустого `update_fields`, или наоборот: добавить недостающее или убрать оба (шаг 2). |
+| `config: tools.transition_issue and allow_transitions in at least one project must be set together` | Есть `transition_issue: true`, но ни у одного проекта нет `allow_transitions: true`, или наоборот: добавить недостающее или убрать оба (шаг 2). |
 | `config: fields are used only by tools.create_issue and tools.update_issue` | `create_issue` и `update_issue` выключены, а в конфиге остался раздел `fields`: включить нужный инструмент или удалить `fields`. |
 | `config: issue_types and assign_to_self are used only by tools.create_issue` | `create_issue` выключен, а у проектов остались `issue_types` или `assign_to_self`: включить `create_issue` или удалить их. Или `assign_to_self` у проекта без `issue_types`: удалить `assign_to_self`. |
 | `config: tools.create_issue needs issue_types in at least one project` | `create_issue` включён, но ни у одного проекта нет `issue_types`: добавить тип хотя бы одному проекту или выключить `create_issue` (шаг 2). |
@@ -392,8 +401,8 @@ security unlock-keychain ~/Library/Keychains/scoped-mcp.keychain-db
 | `field is not allowed by the config: …: not in update_fields of project …` | Поле есть в `update_fields` другого проекта, но не проекта задачи: шаг 2. |
 | `validating "arguments"` … `unexpected additional properties` | Параметра нет в `fields` конфига (для `update_issue` — ни в одном `update_fields`): шаг 2. |
 | `update_issue needs at least one field besides issue_key` | В `update_issue` передан только ключ задачи: назвать, что изменить (например, эпик), или `null`, чтобы очистить поле. |
-| `required field is empty` | Не передано обязательное поле (или `summary`, или текст комментария — `body`): дополнить просьбу. |
-| `issue key must look like PROJ-123 and belong to an allowed project` | Ключ задачи (`epic_link`; `issue_key` вложения, комментария, связи или изменения; `target_key` связи) не похож на ключ или его проекта нет в конфиге. |
+| `required field is empty` | Не передано обязательное поле (`summary`, текст комментария `body` или целевой статус `status`): дополнить просьбу. |
+| `issue key must look like PROJ-123 and belong to an allowed project` | Ключ задачи (`epic_link`; `issue_key` вложения, комментария, связи, изменения или смены статуса; `target_key` связи) не похож на ключ или его проекта нет в конфиге. |
 | `date must be YYYY-MM-DD` | Значение поля `kind: date` не является валидной календарной датой `YYYY-MM-DD` (например, `2026-02-29` или другой формат даты). |
 | `jira: 400 Bad Request: …` с текстом про поле | Значение не принято Jira (нет такого приоритета, компонента) или поле отсутствует на экране создания этого типа: поправить ввод или убрать поле из типа в конфиге; сервер значения не проверяет. |
 | `jira: 403 Forbidden…` | У вашего пользователя нет права создавать задачи в этом проекте: запросить права в Jira. |
@@ -431,5 +440,10 @@ security unlock-keychain ~/Library/Keychains/scoped-mcp.keychain-db
 | `the update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry` | Ответ не получен (сеть, таймаут 30 с), `5xx` или неожиданный ответ: изменение могло примениться или нет. Повторить просьбу: повтор безопасен. |
 | `jira: 404 Not Found…` при изменении | Задачи нет или у вас нет прав на неё. |
 | `jira: 400 Bad Request…` при изменении | Jira отклонила значение поля (например, эпик) или поле недоступно для редактирования; сообщение Jira — после статуса. |
-| `add_comment`, `attach_files`, `create_issue`, `link_issues`, `update_comment` или `update_issue` нет в списке инструментов | Инструмент не включён в `tools` (шаг 2), или сервер не переподключён после правки конфига. |
-| `guard: forbidden: …` | Запрос не прошёл guard и не отправлялся. При работе через `create_issue`, `attach_files`, `add_comment`, `update_comment`, `link_issues` и `update_issue` этого быть не должно — ошибка в сервере. |
+| `issue is not assigned to you, only issues assigned to the token owner can be transitioned` | Задача не назначена на владельца токена: `transition_issue` переводит только собственные задачи. |
+| `no transition to the requested status is available from the current state` | Из текущего статуса задачи нет перехода в указанный статус; список доступных сейчас целевых статусов указан в скобках в тексте ошибки. |
+| `multiple transitions lead to the requested status` | Из текущего статуса несколько переходов ведут в один и тот же целевой статус: сменить статус в Jira руками. |
+| `could not verify the issue assignee or transitions; the issue was not transitioned, it is safe to retry` | Не удалось проверить исполнителя или переходы (сеть, `5xx` или неожиданный ответ); переход не отправлялся, можно повторить. |
+| `the transition was sent but Jira did not confirm it; check the issue status before retrying` | Ответ на `POST …/transitions` не получен или `5xx`: проверить статус задачи в Jira перед повтором. |
+| `add_comment`, `attach_files`, `create_issue`, `link_issues`, `transition_issue`, `update_comment` или `update_issue` нет в списке инструментов | Инструмент не включён в `tools` (шаг 2), или сервер не переподключён после правки конфига. |
+| `guard: forbidden: …` | Запрос не прошёл guard и не отправлялся. При работе через `create_issue`, `attach_files`, `add_comment`, `update_comment`, `link_issues`, `update_issue` и `transition_issue` этого быть не должно — ошибка в сервере. |

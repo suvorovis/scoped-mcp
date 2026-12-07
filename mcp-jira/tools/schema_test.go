@@ -255,3 +255,27 @@ func TestUpdateIssueDescription(t *testing.T) {
 		})
 	}
 }
+
+func TestTransitionIssueInputSchema(t *testing.T) {
+	got, err := json.Marshal(tools.TransitionIssueInputSchema())
+	require.NoError(t, err)
+
+	require.JSONEq(t, `{
+	  "type": "object",
+	  "properties": {
+	    "issue_key": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]+-[1-9][0-9]*$", "description": "Key of the issue to transition, e.g. PROJ-123"},
+	    "status":    {"type": "string", "minLength": 1, "description": "Target workflow status name, e.g. In Progress or In Review"}
+	  },
+	  "required": ["issue_key", "status"],
+	  "additionalProperties": false
+	}`, string(got))
+}
+
+func TestTransitionIssueDescription(t *testing.T) {
+	want := "Transition an existing Jira issue in https://jira.example.com to a target workflow status. Only issues assigned to the token owner can be transitioned.\n" +
+		"issue_key: key of an issue in project PROJ, e.g. PROJ-123; numeric issue IDs are not accepted.\n" +
+		"status: name of the target status available in the issue's workflow (matched case-insensitively); if unavailable, the error lists the currently available target statuses.\n" +
+		"If the error says the transition was sent but Jira did not confirm it, check the issue status before retrying."
+
+	require.Equal(t, want, tools.TransitionIssueDescription(withTransitionIssue()))
+}

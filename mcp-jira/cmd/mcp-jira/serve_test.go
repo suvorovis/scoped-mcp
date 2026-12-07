@@ -67,6 +67,13 @@ func withUpdateIssueOnly() config.Config {
 	return cfg
 }
 
+func withTransitionIssueOnly() config.Config {
+	cfg := withoutCreateIssue(serveConfig)
+	cfg.Tools.TransitionIssue = true
+	cfg.Projects = []config.Project{{Key: "PROJ", AllowTransitions: true}}
+	return cfg
+}
+
 func withoutCreateIssue(cfg config.Config) config.Config {
 	cfg.Tools.CreateIssue = false
 	cfg.Projects = []config.Project{{Key: "PROJ"}}
@@ -117,6 +124,7 @@ func TestNewServerListsTools(t *testing.T) {
 		{name: "включены create_issue и link_issues", cfg: withLinkIssues(), wantToolNames: []string{"create_issue", "link_issues"}},
 		{name: "включён только link_issues", cfg: withLinkIssuesOnly(), wantToolNames: []string{"link_issues"}},
 		{name: "включён только update_issue", cfg: withUpdateIssueOnly(), wantToolNames: []string{"update_issue"}},
+		{name: "включён только transition_issue", cfg: withTransitionIssueOnly(), wantToolNames: []string{"transition_issue"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -340,6 +348,95 @@ func TestNewServerUpdateIssuePassesGuard(t *testing.T) {
 			require.JSONEq(t, `{"key":"PROJ-1","url":"https://jira.example.com/browse/PROJ-1"}`, string(structured))
 		})
 	}
+}
+
+func TestNewServerTransitionIssuePassesGuard(t *testing.T) {
+	nextTransport := mocks.NewMockRoundTripper(gomock.NewController(t))
+	gomock.InOrder(
+		nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(sent *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, sent.Method)
+			require.Equal(t, "https://jira.example.com/rest/api/2/myself", sent.URL.String())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"name":"token.owner"}`)),
+			}, nil
+		}),
+		nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(sent *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, sent.Method)
+			require.Equal(t, "https://jira.example.com/rest/api/2/issue/PROJ-1?fields=assignee", sent.URL.String())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"fields":{"assignee":{"name":"token.owner"}}}`)),
+			}, nil
+		}),
+		nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(sent *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, sent.Method)
+			require.Equal(t, "https://jira.example.com/rest/api/2/issue/PROJ-1/transitions", sent.URL.String())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"transitions":[{"id":"21","name":"Review","to":{"name":"In Review"}}]}`)),
+			}, nil
+		}),
+		nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(sent *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodPost, sent.Method)
+			require.Equal(t, "https://jira.example.com/rest/api/2/issue/PROJ-1/transitions", sent.URL.String())
+			sentBody, err := io.ReadAll(sent.Body)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"transition":{"id":"21"}}`, string(sentBody))
+			return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
+		}),
+	)
+	server, err := newServer(withTransitionIssueOnly(), unusedConfigPath, "pat-secret", nextTransport)
+	require.NoError(t, err)
+
+	result, err := connectServer(t, server).CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "transition_issue",
+		Arguments: map[string]any{"issue_key": "PROJ-1", "status": "in review"},
+	})
+
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	structured, err := json.Marshal(result.StructuredContent)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"key":"PROJ-1","status":"In Review","url":"https://jira.example.com/browse/PROJ-1"}`, string(structured))
+}
+
+func TestNewServerTransitionIssueRejectsForeignAssignee(t *testing.T) {
+	nextTransport := mocks.NewMockRoundTripper(gomock.NewController(t))
+	gomock.InOrder(
+		nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(sent *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, sent.Method)
+			require.Equal(t, "https://jira.example.com/rest/api/2/myself", sent.URL.String())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"name":"token.owner"}`)),
+			}, nil
+		}),
+		nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(sent *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, sent.Method)
+			require.Equal(t, "https://jira.example.com/rest/api/2/issue/PROJ-1?fields=assignee", sent.URL.String())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"fields":{"assignee":{"name":"someone.else"}}}`)),
+			}, nil
+		}),
+	)
+	server, err := newServer(withTransitionIssueOnly(), unusedConfigPath, "pat-secret", nextTransport)
+	require.NoError(t, err)
+
+	result, err := connectServer(t, server).CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "transition_issue",
+		Arguments: map[string]any{"issue_key": "PROJ-1", "status": "In Review"},
+	})
+
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	require.NotEmpty(t, result.Content)
 }
 
 func TestIgnoreCancellation(t *testing.T) {

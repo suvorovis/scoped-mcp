@@ -83,6 +83,14 @@ func withUpdateIssue(mutate func(cfg *Config)) func(cfg *Config) {
 	}
 }
 
+func withTransitionIssue(mutate func(cfg *Config)) func(cfg *Config) {
+	return func(cfg *Config) {
+		cfg.Tools.TransitionIssue = true
+		cfg.Projects[0].AllowTransitions = true
+		mutate(cfg)
+	}
+}
+
 func withOnlyTool(enableTool func(cfg *Config), mutate func(cfg *Config)) func(cfg *Config) {
 	return func(cfg *Config) {
 		cfg.Tools.CreateIssue = false
@@ -113,6 +121,10 @@ func withUpdateIssueOnly(mutate func(cfg *Config)) func(cfg *Config) {
 	return withOnlyTool(withUpdateIssue(func(cfg *Config) {
 		cfg.Fields = map[string]Field{"epic_link": {Jira: "customfield_10201", Kind: KindIssueKey}}
 	}), mutate)
+}
+
+func withTransitionIssueOnly(mutate func(cfg *Config)) func(cfg *Config) {
+	return withOnlyTool(withTransitionIssue(func(*Config) {}), mutate)
 }
 
 func TestValidate(t *testing.T) {
@@ -310,6 +322,21 @@ func TestValidate(t *testing.T) {
 		}), wantErr: ErrCreateIssueSettings},
 		{name: "только update_issue, assign_to_self у проекта", mutate: withUpdateIssueOnly(func(cfg *Config) { cfg.Projects[1].AssignToSelf = true }), wantErr: ErrCreateIssueSettings},
 		{name: "только update_issue, projects пуст", mutate: withUpdateIssueOnly(func(cfg *Config) { cfg.Projects = nil }), wantErr: ErrUpdateIssueFields},
+		{name: "transition_issue вместе с create_issue", mutate: withTransitionIssue(func(*Config) {})},
+		{name: "только transition_issue, allow_transitions у первого проекта", mutate: withTransitionIssueOnly(func(*Config) {})},
+		{name: "только transition_issue, allow_transitions у второго проекта", mutate: withTransitionIssueOnly(func(cfg *Config) {
+			cfg.Projects[0].AllowTransitions = false
+			cfg.Projects[1].AllowTransitions = true
+		})},
+		{name: "transition_issue без allow_transitions", mutate: withTransitionIssue(func(cfg *Config) { cfg.Projects[0].AllowTransitions = false }), wantErr: ErrTransitionProjects},
+		{name: "allow_transitions без transition_issue", mutate: func(cfg *Config) { cfg.Projects[0].AllowTransitions = true }, wantErr: ErrTransitionProjects},
+		{name: "только transition_issue, непустые fields", mutate: withTransitionIssueOnly(func(cfg *Config) {
+			cfg.Fields = map[string]Field{"labels": {Jira: "labels", Kind: KindLabels}}
+		}), wantErr: ErrFieldsSettings},
+		{name: "только transition_issue, issue_types у проекта", mutate: withTransitionIssueOnly(func(cfg *Config) {
+			cfg.Projects[1].IssueTypes = []IssueType{{Name: "Task", ID: "3"}}
+		}), wantErr: ErrCreateIssueSettings},
+		{name: "только transition_issue, projects пуст", mutate: withTransitionIssueOnly(func(cfg *Config) { cfg.Projects = nil }), wantErr: ErrTransitionProjects},
 		{name: "attach_files и link_issues с пустым relation", mutate: func(cfg *Config) {
 			withAttachFiles(func(*Attachments) {})(cfg)
 			withLinkIssues(func(links *[]IssueLink) { (*links)[0].Relation = "" })(cfg)
@@ -543,6 +570,25 @@ projects:
 				Tools:        Tools{UpdateIssue: true},
 				Fields:       map[string]Field{"due_date": {Jira: "duedate", Kind: KindDate}},
 				Projects:     []Project{{Key: "PROJ", UpdateFields: []string{SummaryField, "due_date"}}},
+			},
+		},
+		{
+			name: "только transition_issue: allow_transitions у одного из проектов",
+			yaml: `
+base_url: https://jira.example.com
+tools: {transition_issue: true}
+projects:
+  - key: PROJ
+    allow_transitions: true
+  - key: OTHER
+`,
+			want: Config{
+				BaseURL:      "https://jira.example.com",
+				SecretsMode:  SecretsModeEnv,
+				SecretsDir:   DefaultSecretsDir,
+				KeychainPath: DefaultKeychainPath,
+				Tools:        Tools{TransitionIssue: true},
+				Projects:     []Project{{Key: "PROJ", AllowTransitions: true}, {Key: "OTHER"}},
 			},
 		},
 		{name: "неизвестный режим secrets", yaml: "base_url: https://jira.example.com\nsecrets: vault\ntools: {add_comment: true}\nprojects: [{key: PROJ}]\n", wantErr: ErrSecretsMode},

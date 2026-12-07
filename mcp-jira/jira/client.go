@@ -6,6 +6,7 @@ package jira
 //go:generate go tool mockgen -destination=mocks/mock_comment_updater.go -package=mocks scoped-mcp/mcp-jira/jira CommentUpdater
 //go:generate go tool mockgen -destination=mocks/mock_linker.go -package=mocks scoped-mcp/mcp-jira/jira Linker
 //go:generate go tool mockgen -destination=mocks/mock_updater.go -package=mocks scoped-mcp/mcp-jira/jira Updater
+//go:generate go tool mockgen -destination=mocks/mock_transitioner.go -package=mocks scoped-mcp/mcp-jira/jira Transitioner
 
 import (
 	"bytes"
@@ -39,6 +40,9 @@ const (
 	linkTypeField         = "type"
 	inwardIssueField      = "inwardIssue"
 	outwardIssueField     = "outwardIssue"
+	transitionsPathSuffix = "/transitions"
+	transitionField       = "transition"
+	assigneeLookupSuffix  = "?fields=assignee"
 	attachmentField       = "file"
 	atlassianTokenHeader  = "X-Atlassian-Token"
 	atlassianTokenNoCheck = "no-check"
@@ -60,6 +64,11 @@ var (
 	ErrCommentUpdateUnconfirmed = errors.New("jira: the comment update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry")
 	ErrLinkUnconfirmed          = errors.New("jira: the link was sent but Jira did not confirm it; the link may have been created, check the issue before retrying")
 	ErrUpdateUnconfirmed        = errors.New("jira: the update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry")
+	ErrTransitionCheckUnknown   = errors.New("jira: could not verify the issue assignee or transitions; the issue was not transitioned, it is safe to retry")
+	ErrIssueNotAssignedToSelf   = errors.New("jira: issue is not assigned to you, only issues assigned to the token owner can be transitioned")
+	ErrTransitionNotAvailable   = errors.New("jira: no transition to the requested status is available from the current state")
+	ErrTransitionAmbiguous      = errors.New("jira: multiple transitions lead to the requested status")
+	ErrTransitionUnconfirmed    = errors.New("jira: the transition was sent but Jira did not confirm it; check the issue status before retrying")
 )
 
 type FieldValue struct {
@@ -132,6 +141,16 @@ type Updater interface {
 	UpdateIssue(ctx context.Context, request UpdateRequest) error
 }
 
+type TransitionResult struct {
+	Key    string
+	URL    string
+	Status string
+}
+
+type Transitioner interface {
+	TransitionIssue(ctx context.Context, issueKey, status string) (TransitionResult, error)
+}
+
 type StatusError struct {
 	StatusCode  int
 	Messages    []string
@@ -177,6 +196,7 @@ var (
 	_ CommentUpdater = (*Client)(nil)
 	_ Linker         = (*Client)(nil)
 	_ Updater        = (*Client)(nil)
+	_ Transitioner   = (*Client)(nil)
 )
 
 func IssueURL(baseURL, issueKey string) string {
@@ -335,34 +355,14 @@ func (c *Client) UpdateComment(ctx context.Context, issueKey, commentID, text st
 }
 
 func (c *Client) fetchCommentAuthor(ctx context.Context, issueKey, commentID string) (string, error) {
-	httpRequest, err := c.newRequest(ctx, http.MethodGet, commentItemPath(issueKey, commentID), nil)
+	responseBody, err := c.getResponseBody(ctx, commentItemPath(issueKey, commentID), commentAuthorUnknown)
 	if err != nil {
 		return "", err
 	}
-	response, err := c.httpClient.Do(httpRequest)
-	if err != nil {
-		return "", wrapUnlessForbidden(err, commentAuthorUnknown)
-	}
-	defer func() { _ = response.Body.Close() }()
-	switch {
-	case response.StatusCode == http.StatusOK:
-		return readCommentAuthorName(response.Body)
-	case response.StatusCode == http.StatusUnauthorized:
-		return "", ErrUnauthorized
-	case isSuccess(response.StatusCode):
-		return "", commentAuthorUnknown(fmt.Errorf("unexpected status %d", response.StatusCode))
-	case response.StatusCode >= http.StatusInternalServerError:
-		return "", commentAuthorUnknown(statusError(response))
-	default:
-		return "", statusError(response)
-	}
+	return parseCommentAuthorName(responseBody)
 }
 
-func readCommentAuthorName(body io.Reader) (string, error) {
-	responseBody, err := readResponseBody(body)
-	if err != nil {
-		return "", commentAuthorUnknown(err)
-	}
+func parseCommentAuthorName(responseBody []byte) (string, error) {
 	var comment struct {
 		Author struct {
 			Name string `json:"name"`
@@ -409,6 +409,202 @@ func (c *Client) UpdateIssue(ctx context.Context, request UpdateRequest) error {
 	httpRequest.Header.Set("Content-Type", "application/json")
 
 	return c.doIgnoringResponseBody(httpRequest, http.StatusNoContent, updateUnconfirmed)
+}
+
+type jiraTransition struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	To   struct {
+		Name string `json:"name"`
+	} `json:"to"`
+}
+
+func (tr jiraTransition) hasTarget() bool {
+	return tr.ID != "" && tr.To.Name != ""
+}
+
+func issueTransitionsPath(issueKey string) string {
+	return issuePath + "/" + url.PathEscape(issueKey) + transitionsPathSuffix
+}
+
+func (c *Client) TransitionIssue(ctx context.Context, issueKey, status string) (TransitionResult, error) {
+	tokenOwner, err := c.resolveTokenOwner(ctx, transitionCheckUnknown)
+	if err != nil {
+		return TransitionResult{}, err
+	}
+	assignee, err := c.fetchIssueAssignee(ctx, issueKey)
+	if err != nil {
+		return TransitionResult{}, err
+	}
+	if assignee == "" {
+		return TransitionResult{}, fmt.Errorf("%w: %s is unassigned", ErrIssueNotAssignedToSelf, issueKey)
+	}
+	if assignee != tokenOwner {
+		return TransitionResult{}, fmt.Errorf("%w: %s is assigned to %s", ErrIssueNotAssignedToSelf, issueKey, assignee)
+	}
+	transitions, err := c.fetchIssueTransitions(ctx, issueKey)
+	if err != nil {
+		return TransitionResult{}, err
+	}
+	matched, err := matchTransition(transitions, status)
+	if err != nil {
+		return TransitionResult{}, err
+	}
+	if err := c.postTransition(ctx, issueKey, matched.ID); err != nil {
+		return TransitionResult{}, err
+	}
+	return TransitionResult{Key: issueKey, URL: IssueURL(c.baseURL, issueKey), Status: matched.To.Name}, nil
+}
+
+func (c *Client) postTransition(ctx context.Context, issueKey, transitionID string) error {
+	requestBody, err := json.Marshal(map[string]map[string]string{
+		transitionField: {"id": transitionID},
+	})
+	if err != nil {
+		return fmt.Errorf("jira: encode transition: %w", err)
+	}
+	httpRequest, err := c.newRequest(ctx, http.MethodPost, issueTransitionsPath(issueKey), bytes.NewReader(requestBody))
+	if err != nil {
+		return err
+	}
+	httpRequest.Header.Set("Content-Type", "application/json")
+	return c.doIgnoringResponseBody(httpRequest, http.StatusNoContent, transitionUnconfirmed)
+}
+
+func (c *Client) fetchIssueAssignee(ctx context.Context, issueKey string) (string, error) {
+	path := issuePath + "/" + url.PathEscape(issueKey) + assigneeLookupSuffix
+	responseBody, err := c.getResponseBody(ctx, path, transitionCheckUnknown)
+	if err != nil {
+		return "", err
+	}
+	return parseIssueAssigneeName(responseBody)
+}
+
+func parseIssueAssigneeName(responseBody []byte) (string, error) {
+	var issue struct {
+		Fields map[string]json.RawMessage `json:"fields"`
+	}
+	if err := json.Unmarshal(responseBody, &issue); err != nil {
+		return "", transitionCheckUnknown(err)
+	}
+	if issue.Fields == nil {
+		return "", transitionCheckUnknown(errors.New("no fields object in the response"))
+	}
+	rawAssignee, present := issue.Fields[assigneeField]
+	if !present {
+		return "", transitionCheckUnknown(errors.New("no assignee field in the response"))
+	}
+	if bytes.Equal(bytes.TrimSpace(rawAssignee), []byte("null")) {
+		return "", nil
+	}
+	var assignee struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(rawAssignee, &assignee); err != nil {
+		return "", transitionCheckUnknown(err)
+	}
+	if assignee.Name == "" {
+		return "", transitionCheckUnknown(errors.New("no assignee name in the response"))
+	}
+	return assignee.Name, nil
+}
+
+func (c *Client) fetchIssueTransitions(ctx context.Context, issueKey string) ([]jiraTransition, error) {
+	responseBody, err := c.getResponseBody(ctx, issueTransitionsPath(issueKey), transitionCheckUnknown)
+	if err != nil {
+		return nil, err
+	}
+	return parseIssueTransitions(responseBody)
+}
+
+func parseIssueTransitions(responseBody []byte) ([]jiraTransition, error) {
+	var parsed struct {
+		Transitions []jiraTransition `json:"transitions"`
+	}
+	if err := json.Unmarshal(responseBody, &parsed); err != nil {
+		return nil, transitionCheckUnknown(err)
+	}
+	if parsed.Transitions == nil {
+		return nil, transitionCheckUnknown(errors.New("no transitions list in the response"))
+	}
+	if len(parsed.Transitions) > 0 && !slices.ContainsFunc(parsed.Transitions, jiraTransition.hasTarget) {
+		return nil, transitionCheckUnknown(errors.New("transitions have no id or target status"))
+	}
+	return parsed.Transitions, nil
+}
+
+func matchTransition(transitions []jiraTransition, targetStatus string) (jiraTransition, error) {
+	trimmed := strings.TrimSpace(targetStatus)
+	var exact, fold []jiraTransition
+	for _, tr := range transitions {
+		if !tr.hasTarget() {
+			continue
+		}
+		if tr.To.Name == trimmed {
+			exact = append(exact, tr)
+		} else if strings.EqualFold(tr.To.Name, trimmed) {
+			fold = append(fold, tr)
+		}
+	}
+	candidates := exact
+	if len(candidates) == 0 {
+		candidates = fold
+	}
+	switch len(candidates) {
+	case 1:
+		return candidates[0], nil
+	case 0:
+		available := availableTargetStatuses(transitions)
+		if len(available) == 0 {
+			return jiraTransition{}, fmt.Errorf("%w: %q (no transitions available)", ErrTransitionNotAvailable, trimmed)
+		}
+		return jiraTransition{}, fmt.Errorf("%w: %q (available: %s)", ErrTransitionNotAvailable, trimmed, strings.Join(available, ", "))
+	default:
+		names := make([]string, 0, len(candidates))
+		for _, tr := range candidates {
+			names = append(names, tr.Name)
+		}
+		return jiraTransition{}, fmt.Errorf("%w: %q (%s)", ErrTransitionAmbiguous, trimmed, strings.Join(names, ", "))
+	}
+}
+
+func availableTargetStatuses(transitions []jiraTransition) []string {
+	var statuses []string
+	for _, tr := range transitions {
+		if !tr.hasTarget() || slices.Contains(statuses, tr.To.Name) {
+			continue
+		}
+		statuses = append(statuses, tr.To.Name)
+	}
+	return statuses
+}
+
+func (c *Client) getResponseBody(ctx context.Context, path string, unknownErr func(error) error) ([]byte, error) {
+	httpRequest, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.httpClient.Do(httpRequest)
+	if err != nil {
+		return nil, wrapUnlessForbidden(err, unknownErr)
+	}
+	defer func() { _ = response.Body.Close() }()
+	switch {
+	case response.StatusCode == http.StatusOK:
+		body, err := readResponseBody(response.Body)
+		if err != nil {
+			return nil, unknownErr(err)
+		}
+		return body, nil
+	case response.StatusCode == http.StatusUnauthorized:
+		return nil, ErrUnauthorized
+	case isSuccess(response.StatusCode):
+		return nil, unknownErr(fmt.Errorf("unexpected status %d", response.StatusCode))
+	case response.StatusCode >= http.StatusInternalServerError:
+		return nil, unknownErr(statusError(response))
+	default:
+		return nil, statusError(response)
+	}
 }
 
 func (c *Client) doIgnoringResponseBody(httpRequest *http.Request, successStatus int, unconfirmed func(error) error) error {
@@ -529,6 +725,14 @@ func linkUnconfirmed(err error) error {
 
 func updateUnconfirmed(err error) error {
 	return fmt.Errorf("%w: %w", ErrUpdateUnconfirmed, err)
+}
+
+func transitionCheckUnknown(err error) error {
+	return fmt.Errorf("%w: %w", ErrTransitionCheckUnknown, err)
+}
+
+func transitionUnconfirmed(err error) error {
+	return fmt.Errorf("%w: %w", ErrTransitionUnconfirmed, err)
 }
 
 func tokenOwnerUnknown(err error) error {

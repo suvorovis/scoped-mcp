@@ -302,7 +302,9 @@ func withAllTools() config.Config {
 	cfg.Tools.LinkIssues = true
 	cfg.IssueLinks = withLinkIssues().IssueLinks
 	cfg.Tools.UpdateIssue = true
+	cfg.Tools.TransitionIssue = true
 	cfg.Projects = withUpdateIssue().Projects
+	cfg.Projects[0].AllowTransitions = true
 	return cfg
 }
 
@@ -1037,6 +1039,602 @@ func TestRoundTripUpdateIssueBody(t *testing.T) {
 	}
 }
 
+const (
+	issueAssigneeURL    = issueURL + "/PROJ-7790?fields=assignee"
+	issueTransitionsURL = issueURL + "/PROJ-7790/transitions"
+	ownAssigneeBody     = `{"id":"10001","key":"PROJ-7790","fields":{"assignee":{"name":"token.owner"}}}`
+	transitionsListBody = `{"transitions":[{"id":"11","name":"Start Progress","to":{"name":"In Progress"}},{"id":"21","name":"Review","to":{"name":"In Review"}}]}`
+	validTransitionBody = `{"transition":{"id":"11"}}`
+)
+
+func withTransitionIssue() config.Config {
+	cfg := allowedConfig
+	cfg.Tools.TransitionIssue = true
+	cfg.Projects = slices.Clone(cfg.Projects)
+	cfg.Projects[0].AllowTransitions = true
+	return cfg
+}
+
+func withOnlyTransitionIssueEnabled() config.Config {
+	cfg := withoutAssignToSelf()
+	cfg.Tools.CreateIssue = false
+	cfg.Tools.TransitionIssue = true
+	cfg.Projects[0].AllowTransitions = true
+	return cfg
+}
+
+func withTransitionIssueWithoutProjects() config.Config {
+	cfg := withoutAssignToSelf()
+	cfg.Tools.CreateIssue = false
+	cfg.Tools.TransitionIssue = true
+	return cfg
+}
+
+func withTransitionIssueAndBasePathJira() config.Config {
+	cfg := withTransitionIssue()
+	cfg.BaseURL = withBasePathJira().BaseURL
+	return cfg
+}
+
+func TestRoundTripIssueAssigneeLookupTarget(t *testing.T) {
+	tests := []struct {
+		name        string
+		cfg         config.Config
+		method      string
+		url         string
+		host        string
+		body        io.Reader
+		wantAllowed bool
+	}{
+		{name: "GET assignee задачи проекта с allow_transitions", cfg: withTransitionIssue(), method: http.MethodGet, url: issueAssigneeURL, wantAllowed: true},
+		{name: "base_url с путём", cfg: withTransitionIssueAndBasePathJira(), method: http.MethodGet, url: "https://jira.example.com/jira/rest/api/2/issue/PROJ-7790?fields=assignee", wantAllowed: true},
+		{name: "заголовок Host совпадает с base_url", cfg: withTransitionIssue(), method: http.MethodGet, url: issueAssigneeURL, host: "jira.example.com", wantAllowed: true},
+		{name: "включён только transition_issue", cfg: withOnlyTransitionIssueEnabled(), method: http.MethodGet, url: issueAssigneeURL, wantAllowed: true},
+		{name: "GET с http.NoBody", cfg: withTransitionIssue(), method: http.MethodGet, url: issueAssigneeURL, body: http.NoBody, wantAllowed: true},
+
+		{name: "tools.transition_issue выключен", cfg: allowedConfig, method: http.MethodGet, url: issueAssigneeURL},
+		{name: "проект без allow_transitions", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/OTHER-1?fields=assignee"},
+		{name: "проект не из конфига", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/SECRET-1?fields=assignee"},
+		{name: "GET задачи без query запрещён", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/PROJ-7790"},
+		{name: "GET задачи с пустым query ?", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/PROJ-7790?"},
+		{name: "GET задачи с другим полем в query", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/PROJ-7790?fields=summary"},
+		{name: "GET задачи с дополнительным полем в query", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/PROJ-7790?fields=assignee,description"},
+		{name: "GET задачи с дополнительным параметром query", cfg: withTransitionIssue(), method: http.MethodGet, url: issueAssigneeURL + "&expand=changelog"},
+		{name: "GET с телом", cfg: withTransitionIssue(), method: http.MethodGet, url: issueAssigneeURL, body: strings.NewReader(`{}`)},
+		{name: "PUT с query fields=assignee запрещён", cfg: withAllTools(), method: http.MethodPut, url: issueAssigneeURL, body: strings.NewReader(epicLinkBody)},
+		{name: "DELETE задачи с query запрещён", cfg: withTransitionIssue(), method: http.MethodDelete, url: issueAssigneeURL},
+		{name: "числовой ID задачи", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/10001?fields=assignee"},
+		{name: "ключ строчными", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/proj-1?fields=assignee"},
+		{name: "путь в процентной кодировке", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/PROJ%2D7790?fields=assignee"},
+		{name: "путь без префикса base_url", cfg: withTransitionIssueAndBasePathJira(), method: http.MethodGet, url: issueAssigneeURL},
+		{name: "другой хост", cfg: withTransitionIssue(), method: http.MethodGet, url: "https://evil.example.com/rest/api/2/issue/PROJ-7790?fields=assignee"},
+		{name: "заголовок Host другого хоста", cfg: withTransitionIssue(), method: http.MethodGet, url: issueAssigneeURL, host: "evil.example.com"},
+		{name: "схема http", cfg: withTransitionIssue(), method: http.MethodGet, url: "http://jira.example.com/rest/api/2/issue/PROJ-7790?fields=assignee"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			nextTransport := mocks.NewMockRoundTripper(ctrl)
+			if tt.wantAllowed {
+				expectForwardedGet(t, nextTransport, tt.url, http.StatusOK, lookupResponseBody(ctrl, ownAssigneeBody, nil))
+			}
+			guardTransport, err := guard.New(tt.cfg, nextTransport)
+			require.NoError(t, err)
+			request, err := http.NewRequestWithContext(t.Context(), tt.method, tt.url, tt.body)
+			require.NoError(t, err)
+			if tt.host != "" {
+				request.Host = tt.host
+			}
+
+			response, err := guardTransport.RoundTrip(request)
+
+			if !tt.wantAllowed {
+				requireForbidden(t, response, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, response.StatusCode)
+			require.JSONEq(t, ownAssigneeBody, readAll(t, response.Body))
+			require.NoError(t, response.Body.Close())
+		})
+	}
+}
+
+func TestRoundTripTransitionsLookupTarget(t *testing.T) {
+	tests := []struct {
+		name        string
+		cfg         config.Config
+		method      string
+		url         string
+		host        string
+		body        io.Reader
+		wantAllowed bool
+	}{
+		{name: "GET transitions задачи проекта с allow_transitions", cfg: withTransitionIssue(), method: http.MethodGet, url: issueTransitionsURL, wantAllowed: true},
+		{name: "base_url с путём", cfg: withTransitionIssueAndBasePathJira(), method: http.MethodGet, url: "https://jira.example.com/jira/rest/api/2/issue/PROJ-7790/transitions", wantAllowed: true},
+		{name: "заголовок Host совпадает с base_url", cfg: withTransitionIssue(), method: http.MethodGet, url: issueTransitionsURL, host: "jira.example.com", wantAllowed: true},
+		{name: "включён только transition_issue", cfg: withOnlyTransitionIssueEnabled(), method: http.MethodGet, url: issueTransitionsURL, wantAllowed: true},
+		{name: "GET с http.NoBody", cfg: withTransitionIssue(), method: http.MethodGet, url: issueTransitionsURL, body: http.NoBody, wantAllowed: true},
+
+		{name: "tools.transition_issue выключен", cfg: allowedConfig, method: http.MethodGet, url: issueTransitionsURL},
+		{name: "проект без allow_transitions", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/OTHER-1/transitions"},
+		{name: "проект не из конфига", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/SECRET-1/transitions"},
+		{name: "GET с телом", cfg: withTransitionIssue(), method: http.MethodGet, url: issueTransitionsURL, body: strings.NewReader(`{}`)},
+		{name: "GET с query запрещён", cfg: withTransitionIssue(), method: http.MethodGet, url: issueTransitionsURL + "?expand=transitions.fields"},
+		{name: "GET с query fields=assignee запрещён", cfg: withTransitionIssue(), method: http.MethodGet, url: issueTransitionsURL + "?fields=assignee"},
+		{name: "подресурс после transitions", cfg: withTransitionIssue(), method: http.MethodGet, url: issueTransitionsURL + "/11"},
+		{name: "завершающий слэш", cfg: withTransitionIssue(), method: http.MethodGet, url: issueTransitionsURL + "/"},
+		{name: "метод PUT transitions", cfg: withTransitionIssue(), method: http.MethodPut, url: issueTransitionsURL},
+		{name: "метод DELETE transitions", cfg: withTransitionIssue(), method: http.MethodDelete, url: issueTransitionsURL},
+		{name: "путь в процентной кодировке", cfg: withTransitionIssue(), method: http.MethodGet, url: issueURL + "/PROJ-7790/%74ransitions"},
+		{name: "путь без префикса base_url", cfg: withTransitionIssueAndBasePathJira(), method: http.MethodGet, url: issueTransitionsURL},
+		{name: "другой хост", cfg: withTransitionIssue(), method: http.MethodGet, url: "https://evil.example.com/rest/api/2/issue/PROJ-7790/transitions"},
+		{name: "заголовок Host другого хоста", cfg: withTransitionIssue(), method: http.MethodGet, url: issueTransitionsURL, host: "evil.example.com"},
+		{name: "схема http", cfg: withTransitionIssue(), method: http.MethodGet, url: "http://jira.example.com/rest/api/2/issue/PROJ-7790/transitions"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			nextTransport := mocks.NewMockRoundTripper(ctrl)
+			if tt.wantAllowed {
+				expectForwardedGet(t, nextTransport, tt.url, http.StatusOK, lookupResponseBody(ctrl, transitionsListBody, nil))
+			}
+			guardTransport, err := guard.New(tt.cfg, nextTransport)
+			require.NoError(t, err)
+			request, err := http.NewRequestWithContext(t.Context(), tt.method, tt.url, tt.body)
+			require.NoError(t, err)
+			if tt.host != "" {
+				request.Host = tt.host
+			}
+
+			response, err := guardTransport.RoundTrip(request)
+
+			if !tt.wantAllowed {
+				requireForbidden(t, response, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, response.StatusCode)
+			require.JSONEq(t, transitionsListBody, readAll(t, response.Body))
+			require.NoError(t, response.Body.Close())
+		})
+	}
+}
+
+func TestRoundTripTransitionIssueAfterLookups(t *testing.T) {
+	errBodyRead := errors.New("connection reset while reading response")
+	oversizedAssigneeResp := `{"id":"10001","fields":{"assignee":{"name":"token.owner","displayName":"` + strings.Repeat("x", guard.MaxBodyBytes) + `"}}}`
+	oversizedTransitionsResp := `{"transitions":[{"id":"11","name":"` + strings.Repeat("x", guard.MaxBodyBytes) + `"}]}`
+	oversizedPostBody := `{"transition":{"id":"` + strings.Repeat("1", guard.MaxBodyBytes) + `"}}`
+	tests := []struct {
+		name               string
+		cfg                func() config.Config
+		skipOwner          bool
+		skipAssignee       bool
+		assigneeStatus     int
+		assigneeResp       string
+		assigneeReadErr    error
+		wantAssigneeErr    error
+		skipTransitions    bool
+		transitionsStatus  int
+		transitionsResp    string
+		transitionsReadErr error
+		wantTransitionsErr error
+		postURL            string
+		postBody           string
+		wantAllowed        bool
+	}{
+		{
+			name:           "своя задача и валидный transition id → POST пропускается",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+			wantAllowed: true,
+		},
+		{
+			name:           "base_url с путём → все запросы с префиксом пропускаются",
+			cfg:            withTransitionIssueAndBasePathJira,
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: "https://jira.example.com/jira/rest/api/2/issue/PROJ-7790/transitions", postBody: validTransitionBody,
+			wantAllowed: true,
+		},
+		{
+			name:           "включён только transition_issue",
+			cfg:            withOnlyTransitionIssueEnabled,
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+			wantAllowed: true,
+		},
+
+		{
+			name:           "POST до запроса владельца токена отклонён",
+			skipOwner:      true,
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:              "POST до проверки исполнителя задачи отклонён",
+			skipAssignee:      true,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "POST до получения списка переходов отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			skipTransitions: true,
+			postURL:         issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "задача назначена на другого пользователя → POST отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: `{"fields":{"assignee":{"name":"someone.else"}}}`,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "задача ни на кого не назначена (assignee null) → POST отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: `{"fields":{"assignee":null}}`,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "transition id отсутствует в списке переходов задачи → POST отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: `{"transition":{"id":"99"}}`,
+		},
+		{
+			name:           "проверена PROJ-7790, POST на PROJ-7791 отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueURL + "/PROJ-7791/transitions", postBody: validTransitionBody,
+		},
+		{
+			name:           "GET assignee 404 → исполнитель не запомнен, POST отклонён",
+			assigneeStatus: http.StatusNotFound, assigneeResp: `{"errorMessages":["Issue Does Not Exist"]}`,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "GET assignee 500 → исполнитель не запомнен, POST отклонён",
+			assigneeStatus: http.StatusInternalServerError, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "GET assignee не JSON → POST отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: `<html>login</html>`,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "GET assignee больше 1 MiB → ErrIssueAssigneeResponse, POST отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: oversizedAssigneeResp,
+			wantAssigneeErr:   guard.ErrIssueAssigneeResponse,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "GET assignee ошибка чтения → ErrIssueAssigneeResponse, POST отклонён",
+			assigneeStatus: http.StatusOK, assigneeReadErr: errBodyRead,
+			wantAssigneeErr:   guard.ErrIssueAssigneeResponse,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "GET transitions 500 → переходы не запомнены, POST отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusInternalServerError, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "GET transitions не JSON → POST отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: `<html>login</html>`,
+			postURL: issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "GET transitions больше 1 MiB → ErrTransitionsResponse, POST отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: oversizedTransitionsResp,
+			wantTransitionsErr: guard.ErrTransitionsResponse,
+			postURL:            issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "GET transitions ошибка чтения → ErrTransitionsResponse, POST отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsReadErr: errBodyRead,
+			wantTransitionsErr: guard.ErrTransitionsResponse,
+			postURL:            issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:            "tools.transition_issue выключен → POST отклонён",
+			cfg:             func() config.Config { return allowedConfig },
+			skipAssignee:    true,
+			skipTransitions: true,
+			postURL:         issueTransitionsURL, postBody: validTransitionBody,
+		},
+		{
+			name:           "POST с fields рядом с transition отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: `{"transition":{"id":"11"},"fields":{"resolution":{"name":"Done"}}}`,
+		},
+		{
+			name:           "POST с update рядом с transition отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: `{"transition":{"id":"11"},"update":{"comment":[{"add":{"body":"x"}}]}}`,
+		},
+		{
+			name:           "POST transition с лишним ключом name отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: `{"transition":{"id":"11","name":"Start Progress"}}`,
+		},
+		{
+			name:           "POST transition id числом отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: `{"transition":{"id":11}}`,
+		},
+		{
+			name:           "POST transition id null отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: `{"transition":{"id":null}}`,
+		},
+		{
+			name:           "POST transition id пустой строкой отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: `{"transition":{"id":""}}`,
+		},
+		{
+			name:           "POST без тела отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: "",
+		},
+		{
+			name:           "POST с телом больше MaxBodyBytes отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: oversizedPostBody,
+		},
+		{
+			name:           "POST с дубликатом id отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: `{"transition":{"id":"99","id":"11"}}`,
+		},
+		{
+			name:           "POST с мусором после JSON отклонён",
+			assigneeStatus: http.StatusOK, assigneeResp: ownAssigneeBody,
+			transitionsStatus: http.StatusOK, transitionsResp: transitionsListBody,
+			postURL: issueTransitionsURL, postBody: validTransitionBody + `{}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			nextTransport := mocks.NewMockRoundTripper(ctrl)
+			cfg := withTransitionIssue()
+			if tt.cfg != nil {
+				cfg = tt.cfg()
+			}
+			basePrefix := cfg.BaseURL + "/rest/api/2"
+			guardTransport, err := guard.New(cfg, nextTransport)
+			require.NoError(t, err)
+
+			if !tt.skipOwner {
+				mustLookupGet(t, ctrl, nextTransport, guardTransport, basePrefix+"/myself", tokenOwnerBody)
+			}
+
+			if !tt.skipAssignee {
+				roundTripLookup(t, ctrl, nextTransport, guardTransport, basePrefix+"/issue/PROJ-7790?fields=assignee",
+					tt.assigneeStatus, tt.assigneeResp, tt.assigneeReadErr, tt.wantAssigneeErr)
+			}
+
+			if !tt.skipTransitions {
+				roundTripLookup(t, ctrl, nextTransport, guardTransport, basePrefix+"/issue/PROJ-7790/transitions",
+					tt.transitionsStatus, tt.transitionsResp, tt.transitionsReadErr, tt.wantTransitionsErr)
+			}
+
+			if tt.wantAllowed {
+				expectForwarded(t, nextTransport, tt.postURL, tt.postBody)
+			}
+			response, err := guardTransport.RoundTrip(jsonRequest(t, http.MethodPost, tt.postURL, tt.postBody))
+
+			requireOutcome(t, tt.wantAllowed, response, err)
+		})
+	}
+}
+
+func mustLookupGet(
+	t *testing.T,
+	ctrl *gomock.Controller,
+	nextTransport *mocks.MockRoundTripper,
+	guardTransport *guard.Transport,
+	lookupURL, respBody string,
+) {
+	t.Helper()
+	expectForwardedGet(t, nextTransport, lookupURL, http.StatusOK, lookupResponseBody(ctrl, respBody, nil))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, lookupURL, nil)
+	require.NoError(t, err)
+	resp, err := guardTransport.RoundTrip(req)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+}
+
+func roundTripLookup(
+	t *testing.T,
+	ctrl *gomock.Controller,
+	nextTransport *mocks.MockRoundTripper,
+	guardTransport *guard.Transport,
+	lookupURL string,
+	status int,
+	respBody string,
+	readErr, wantErr error,
+) {
+	t.Helper()
+	expectForwardedGet(t, nextTransport, lookupURL, status, lookupResponseBody(ctrl, respBody, readErr))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, lookupURL, nil)
+	require.NoError(t, err)
+	resp, err := guardTransport.RoundTrip(req)
+	if wantErr != nil {
+		require.ErrorIs(t, err, wantErr)
+		require.Nil(t, resp)
+		return
+	}
+	require.NoError(t, err)
+	require.Equal(t, status, resp.StatusCode)
+	require.Equal(t, respBody, readAll(t, resp.Body))
+	require.NoError(t, resp.Body.Close())
+}
+
+func TestRoundTripTransitionClearsCachedState(t *testing.T) {
+	errNetwork := errors.New("connection reset")
+	oversizedBody := `{"fields":{"assignee":{"name":"` + strings.Repeat("a", guard.MaxBodyBytes) + `"}}}`
+
+	t.Run("повторный POST без нового GET transitions и GET assignee отклонён", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		nextTransport := mocks.NewMockRoundTripper(ctrl)
+		guardTransport, err := guard.New(withTransitionIssue(), nextTransport)
+		require.NoError(t, err)
+
+		mustLookupGet(t, ctrl, nextTransport, guardTransport, tokenOwnerURL, tokenOwnerBody)
+		mustLookupGet(t, ctrl, nextTransport, guardTransport, issueAssigneeURL, ownAssigneeBody)
+		mustLookupGet(t, ctrl, nextTransport, guardTransport, issueTransitionsURL, transitionsListBody)
+
+		expectForwarded(t, nextTransport, issueTransitionsURL, validTransitionBody)
+		resp, err := guardTransport.RoundTrip(jsonRequest(t, http.MethodPost, issueTransitionsURL, validTransitionBody))
+		requireOutcome(t, true, resp, err)
+
+		resp, err = guardTransport.RoundTrip(jsonRequest(t, http.MethodPost, issueTransitionsURL, validTransitionBody))
+		requireOutcome(t, false, resp, err)
+	})
+
+	t.Run("после POST сбрасывается и кэш assignee — новый GET transitions без GET assignee не даёт сделать POST", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		nextTransport := mocks.NewMockRoundTripper(ctrl)
+		guardTransport, err := guard.New(withTransitionIssue(), nextTransport)
+		require.NoError(t, err)
+
+		mustLookupGet(t, ctrl, nextTransport, guardTransport, tokenOwnerURL, tokenOwnerBody)
+		mustLookupGet(t, ctrl, nextTransport, guardTransport, issueAssigneeURL, ownAssigneeBody)
+		mustLookupGet(t, ctrl, nextTransport, guardTransport, issueTransitionsURL, transitionsListBody)
+
+		expectForwarded(t, nextTransport, issueTransitionsURL, validTransitionBody)
+		resp, err := guardTransport.RoundTrip(jsonRequest(t, http.MethodPost, issueTransitionsURL, validTransitionBody))
+		requireOutcome(t, true, resp, err)
+
+		mustLookupGet(t, ctrl, nextTransport, guardTransport, issueTransitionsURL, transitionsListBody)
+
+		resp, err = guardTransport.RoundTrip(jsonRequest(t, http.MethodPost, issueTransitionsURL, validTransitionBody))
+		requireOutcome(t, false, resp, err)
+	})
+
+	t.Run("обновление assignee на null сбрасывает прежнего исполнителя", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		nextTransport := mocks.NewMockRoundTripper(ctrl)
+		guardTransport, err := guard.New(withTransitionIssue(), nextTransport)
+		require.NoError(t, err)
+
+		mustLookupGet(t, ctrl, nextTransport, guardTransport, tokenOwnerURL, tokenOwnerBody)
+		mustLookupGet(t, ctrl, nextTransport, guardTransport, issueAssigneeURL, ownAssigneeBody)
+		mustLookupGet(t, ctrl, nextTransport, guardTransport, issueAssigneeURL, `{"fields":{"assignee":null}}`)
+		mustLookupGet(t, ctrl, nextTransport, guardTransport, issueTransitionsURL, transitionsListBody)
+
+		resp, err := guardTransport.RoundTrip(jsonRequest(t, http.MethodPost, issueTransitionsURL, validTransitionBody))
+		requireOutcome(t, false, resp, err)
+	})
+
+	failureCases := []struct {
+		name      string
+		targetURL string
+		setup     func(t *testing.T, ctrl *gomock.Controller, nextTransport *mocks.MockRoundTripper)
+		wantErr   error
+	}{
+		{
+			name:      "GET assignee 500 сбрасывает прежнего исполнителя",
+			targetURL: issueAssigneeURL,
+			setup: func(t *testing.T, ctrl *gomock.Controller, nextTransport *mocks.MockRoundTripper) {
+				expectForwardedGet(t, nextTransport, issueAssigneeURL, http.StatusInternalServerError, lookupResponseBody(ctrl, `{}`, nil))
+			},
+		},
+		{
+			name:      "GET assignee сетевая ошибка сбрасывает прежнего исполнителя",
+			targetURL: issueAssigneeURL,
+			setup: func(_ *testing.T, _ *gomock.Controller, nextTransport *mocks.MockRoundTripper) {
+				nextTransport.EXPECT().RoundTrip(gomock.Any()).Return(nil, errNetwork)
+			},
+			wantErr: errNetwork,
+		},
+		{
+			name:      "GET assignee больше 1 MiB сбрасывает прежнего исполнителя",
+			targetURL: issueAssigneeURL,
+			setup: func(t *testing.T, ctrl *gomock.Controller, nextTransport *mocks.MockRoundTripper) {
+				expectForwardedGet(t, nextTransport, issueAssigneeURL, http.StatusOK, lookupResponseBody(ctrl, oversizedBody, nil))
+			},
+			wantErr: guard.ErrIssueAssigneeResponse,
+		},
+		{
+			name:      "GET transitions 500 сбрасывает прежние переходы",
+			targetURL: issueTransitionsURL,
+			setup: func(t *testing.T, ctrl *gomock.Controller, nextTransport *mocks.MockRoundTripper) {
+				expectForwardedGet(t, nextTransport, issueTransitionsURL, http.StatusInternalServerError, lookupResponseBody(ctrl, `{}`, nil))
+			},
+		},
+		{
+			name:      "GET transitions сетевая ошибка сбрасывает прежние переходы",
+			targetURL: issueTransitionsURL,
+			setup: func(_ *testing.T, _ *gomock.Controller, nextTransport *mocks.MockRoundTripper) {
+				nextTransport.EXPECT().RoundTrip(gomock.Any()).Return(nil, errNetwork)
+			},
+			wantErr: errNetwork,
+		},
+		{
+			name:      "GET transitions больше 1 MiB сбрасывает прежние переходы",
+			targetURL: issueTransitionsURL,
+			setup: func(t *testing.T, ctrl *gomock.Controller, nextTransport *mocks.MockRoundTripper) {
+				expectForwardedGet(t, nextTransport, issueTransitionsURL, http.StatusOK, lookupResponseBody(ctrl, oversizedBody, nil))
+			},
+			wantErr: guard.ErrTransitionsResponse,
+		},
+	}
+	for _, tc := range failureCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			nextTransport := mocks.NewMockRoundTripper(ctrl)
+			guardTransport, err := guard.New(withTransitionIssue(), nextTransport)
+			require.NoError(t, err)
+
+			mustLookupGet(t, ctrl, nextTransport, guardTransport, tokenOwnerURL, tokenOwnerBody)
+			mustLookupGet(t, ctrl, nextTransport, guardTransport, issueAssigneeURL, ownAssigneeBody)
+			mustLookupGet(t, ctrl, nextTransport, guardTransport, issueTransitionsURL, transitionsListBody)
+
+			tc.setup(t, ctrl, nextTransport)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.targetURL, nil)
+			require.NoError(t, err)
+			resp, err := guardTransport.RoundTrip(req)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Nil(t, resp)
+			} else {
+				require.NoError(t, err)
+				require.NoError(t, resp.Body.Close())
+			}
+
+			resp, err = guardTransport.RoundTrip(jsonRequest(t, http.MethodPost, issueTransitionsURL, validTransitionBody))
+			requireOutcome(t, false, resp, err)
+		})
+	}
+}
+
 func TestRoundTripTarget(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -1163,9 +1761,11 @@ func TestRoundTripTokenOwnerLookupTarget(t *testing.T) {
 		{name: "base_url с путём", cfg: withBasePathJira(), method: http.MethodGet, url: "https://jira.example.com/jira/rest/api/2/myself", wantAllowed: true},
 		{name: "заголовок Host совпадает с base_url", cfg: allowedConfig, method: http.MethodGet, url: tokenOwnerURL, host: "jira.example.com", wantAllowed: true},
 		{name: "GET владельца токена при включённом только update_comment", cfg: withOnlyUpdateCommentEnabled(), method: http.MethodGet, url: tokenOwnerURL, wantAllowed: true},
+		{name: "GET владельца токена при включённом только transition_issue", cfg: withOnlyTransitionIssueEnabled(), method: http.MethodGet, url: tokenOwnerURL, wantAllowed: true},
 
 		{name: "ни у одного проекта нет assign_to_self", cfg: withoutAssignToSelf(), method: http.MethodGet, url: tokenOwnerURL},
 		{name: "assign_to_self есть, tools.create_issue выключен", cfg: withCreateIssueDisabled(), method: http.MethodGet, url: tokenOwnerURL},
+		{name: "tools.transition_issue включён, но нет проектов с allow_transitions", cfg: withTransitionIssueWithoutProjects(), method: http.MethodGet, url: tokenOwnerURL},
 		{name: "GET с телом", cfg: allowedConfig, method: http.MethodGet, url: tokenOwnerURL, body: strings.NewReader(`{}`)},
 		{name: "метод POST", cfg: allowedConfig, method: http.MethodPost, url: tokenOwnerURL},
 		{name: "метод HEAD", cfg: allowedConfig, method: http.MethodHead, url: tokenOwnerURL},

@@ -42,6 +42,7 @@ type Toolset struct {
 	commentUpdater jira.CommentUpdater
 	linker         jira.Linker
 	updater        jira.Updater
+	transitioner   jira.Transitioner
 	cfg            config.Config
 	configPath     string
 }
@@ -53,6 +54,7 @@ type Clients struct {
 	CommentUpdater jira.CommentUpdater
 	Linker         jira.Linker
 	Updater        jira.Updater
+	Transitioner   jira.Transitioner
 }
 
 func New(clients Clients, cfg config.Config, configPath string) *Toolset {
@@ -63,6 +65,7 @@ func New(clients Clients, cfg config.Config, configPath string) *Toolset {
 		commentUpdater: clients.CommentUpdater,
 		linker:         clients.Linker,
 		updater:        clients.Updater,
+		transitioner:   clients.Transitioner,
 		cfg:            cfg,
 		configPath:     configPath,
 	}
@@ -86,6 +89,9 @@ func (t *Toolset) Register(server *mcp.Server) {
 	}
 	if t.cfg.Tools.UpdateIssue {
 		t.registerUpdateIssue(server)
+	}
+	if t.cfg.Tools.TransitionIssue {
+		t.registerTransitionIssue(server)
 	}
 }
 
