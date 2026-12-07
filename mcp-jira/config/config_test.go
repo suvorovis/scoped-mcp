@@ -190,6 +190,9 @@ func TestValidate(t *testing.T) {
 		{name: "summary в полях типа не допускается", mutate: func(cfg *Config) {
 			cfg.Projects[0].IssueTypes[0].Fields = []string{"priority", SummaryField}
 		}, wantErr: ErrUnknownField},
+		{name: "assignee в полях типа не допускается", mutate: func(cfg *Config) {
+			cfg.Projects[0].IssueTypes[0].Fields = []string{"priority", AssigneeField}
+		}, wantErr: ErrUnknownField},
 		{name: "поле с kind date допустимо", mutate: func(cfg *Config) {
 			cfg.Fields["due_date"] = Field{Jira: "duedate", Kind: KindDate}
 		}},
@@ -306,6 +309,19 @@ func TestValidate(t *testing.T) {
 		}), wantErr: ErrDuplicateField},
 		{name: "update_fields с summary без update_issue", mutate: func(cfg *Config) {
 			cfg.Projects[0].UpdateFields = []string{SummaryField}
+		}, wantErr: ErrUpdateIssueFields},
+		{name: "assignee в update_fields допустим без объявления в fields", mutate: withUpdateIssue(func(cfg *Config) {
+			cfg.Projects[0].UpdateFields = []string{AssigneeField, "epic_link"}
+		})},
+		{name: "только update_issue, только assignee без раздела fields", mutate: withUpdateIssueOnly(func(cfg *Config) {
+			cfg.Fields = nil
+			cfg.Projects[0].UpdateFields = []string{AssigneeField}
+		})},
+		{name: "повтор assignee в update_fields", mutate: withUpdateIssue(func(cfg *Config) {
+			cfg.Projects[0].UpdateFields = []string{AssigneeField, AssigneeField}
+		}), wantErr: ErrDuplicateField},
+		{name: "update_fields с assignee без update_issue", mutate: func(cfg *Config) {
+			cfg.Projects[0].UpdateFields = []string{AssigneeField}
 		}, wantErr: ErrUpdateIssueFields},
 		{name: "update_issue без update_fields", mutate: withUpdateIssue(func(cfg *Config) { cfg.Projects[0].UpdateFields = nil }), wantErr: ErrUpdateIssueFields},
 		{name: "update_issue с пустым update_fields", mutate: withUpdateIssue(func(cfg *Config) { cfg.Projects[0].UpdateFields = []string{} }), wantErr: ErrUpdateIssueFields},
@@ -552,7 +568,7 @@ projects:
 			},
 		},
 		{
-			name: "только update_issue: встроенный summary и поле kind date",
+			name: "только update_issue: встроенные summary, assignee и поле kind date",
 			yaml: `
 base_url: https://jira.example.com
 tools: {update_issue: true}
@@ -560,7 +576,7 @@ fields:
   due_date: {jira: duedate, kind: date}
 projects:
   - key: PROJ
-    update_fields: [summary, due_date]
+    update_fields: [summary, assignee, due_date]
 `,
 			want: Config{
 				BaseURL:      "https://jira.example.com",
@@ -569,7 +585,7 @@ projects:
 				KeychainPath: DefaultKeychainPath,
 				Tools:        Tools{UpdateIssue: true},
 				Fields:       map[string]Field{"due_date": {Jira: "duedate", Kind: KindDate}},
-				Projects:     []Project{{Key: "PROJ", UpdateFields: []string{SummaryField, "due_date"}}},
+				Projects:     []Project{{Key: "PROJ", UpdateFields: []string{SummaryField, AssigneeField, "due_date"}}},
 			},
 		},
 		{

@@ -157,6 +157,7 @@ const (
 	IssueKeyExpr        = `^` + projectKeyFragment + issueNumberFragment + `$`
 
 	SummaryField  = "summary"
+	AssigneeField = "assignee"
 	DateExpr      = `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`
 	dateLayout    = "2006-01-02"
 	CommentIDExpr = `^[1-9][0-9]*$`
@@ -168,8 +169,8 @@ var (
 	issueKeyPattern         = regexp.MustCompile(`^(?P<project>` + projectKeyFragment + `)` + issueNumberFragment + `$`)
 	datePattern             = regexp.MustCompile(DateExpr)
 	commentIDPattern        = regexp.MustCompile(CommentIDExpr)
-	reservedJiraFieldIDs    = []string{"project", "issuetype", SummaryField, "issuelinks", "assignee"}
-	reservedConfigFieldKeys = []string{"project", "issue_type", SummaryField, "assignee", "issue_key"}
+	reservedJiraFieldIDs    = []string{"project", "issuetype", SummaryField, "issuelinks", AssigneeField}
+	reservedConfigFieldKeys = []string{"project", "issue_type", SummaryField, AssigneeField, "issue_key"}
 )
 
 var (
@@ -630,7 +631,7 @@ func validateProject(project Project, fields map[string]Field) error {
 			return fmt.Errorf("%s/%s: %w", project.Key, issueType.Name, err)
 		}
 	}
-	if err := validateFieldKeys(project.UpdateFields, fields, SummaryField); err != nil {
+	if err := validateFieldKeys(project.UpdateFields, fields, SummaryField, AssigneeField); err != nil {
 		return fmt.Errorf("%s update_fields: %w", project.Key, err)
 	}
 	return nil

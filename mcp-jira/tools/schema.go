@@ -15,6 +15,7 @@ const (
 	paramProject   = "project"
 	paramIssueType = "issue_type"
 	paramSummary   = config.SummaryField
+	paramAssignee  = config.AssigneeField
 	paramIssueKey  = "issue_key"
 	paramCommentID = "comment_id"
 	paramPaths     = "paths"
@@ -48,6 +49,11 @@ func CreateIssueInputSchema(cfg config.Config) *jsonschema.Schema {
 func summarySchema() *jsonschema.Schema {
 	summaryMinLength := 1
 	return &jsonschema.Schema{Type: "string", MinLength: &summaryMinLength, Description: "Issue summary (title)"}
+}
+
+func assigneeSchema() *jsonschema.Schema {
+	assigneeMinLength := 1
+	return &jsonschema.Schema{Types: []string{"string", "null"}, MinLength: &assigneeMinLength, Description: "Jira assignee username; null unassigns the issue"}
 }
 
 func noAdditionalProperties() *jsonschema.Schema {
@@ -329,11 +335,14 @@ func UpdateIssueInputSchema(cfg config.Config) *jsonschema.Schema {
 	}
 	for _, project := range cfg.Projects {
 		for _, key := range project.UpdateFields {
-			if key == paramSummary {
+			switch key {
+			case paramSummary:
 				properties[key] = summarySchema()
-				continue
+			case paramAssignee:
+				properties[key] = assigneeSchema()
+			default:
+				properties[key] = clearableFieldSchema(cfg.Fields[key])
 			}
-			properties[key] = clearableFieldSchema(cfg.Fields[key])
 		}
 	}
 	return &jsonschema.Schema{
@@ -409,7 +418,7 @@ func TransitionIssueInputSchema() *jsonschema.Schema {
 func TransitionIssueDescription(cfg config.Config) string {
 	transitionProjects := projectsWithTransitions(cfg)
 	var text strings.Builder
-	fmt.Fprintf(&text, "Transition an existing Jira issue in %s to a target workflow status. Only issues assigned to the token owner can be transitioned.\n", cfg.BaseURL)
+	fmt.Fprintf(&text, "Transition an existing Jira issue in %s to a target workflow status.\n", cfg.BaseURL)
 	writeIssueKeyRule(&text, transitionProjects, "key of an issue", paramIssueKey)
 	fmt.Fprintf(&text, "%s: name of the target status available in the issue's workflow (matched case-insensitively); if unavailable, the error lists the currently available target statuses.\n", paramStatus)
 	text.WriteString("If the error says the transition was sent but Jira did not confirm it, check the issue status before retrying.")
@@ -433,8 +442,12 @@ func updateFieldList(cfg config.Config, project config.Project) string {
 }
 
 func updateFieldKind(cfg config.Config, key string) config.Kind {
-	if key == paramSummary {
+	switch key {
+	case paramSummary:
 		return config.KindText
+	case paramAssignee:
+		return config.KindName
+	default:
+		return cfg.Fields[key].Kind
 	}
-	return cfg.Fields[key].Kind
 }

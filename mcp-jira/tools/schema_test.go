@@ -208,6 +208,23 @@ func TestUpdateIssueInputSchema(t *testing.T) {
 			  "additionalProperties": false
 			}`,
 		},
+		{
+			name: "с встроенным assignee",
+			cfg:  withUpdateIssueWithAssignee(),
+			wantJSON: `{
+			  "type": "object",
+			  "properties": {
+			    "issue_key": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]+-[1-9][0-9]*$", "description": "Key of the issue to update, e.g. PROJ-123"},
+			    "assignee":  {"type": ["string", "null"], "minLength": 1, "description": "Jira assignee username; null unassigns the issue"},
+			    "epic_link": {"type": ["string", "null"], "description": "Jira field customfield_10201 (issue_key); null clears the field"},
+			    "labels":    {"type": ["array", "null"], "items": {"type": "string"}, "description": "Jira field labels (labels); null clears the field"},
+			    "due_date":  {"type": ["string", "null"], "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "Jira field duedate (date); null clears the field"},
+			    "priority":  {"type": ["string", "null"], "description": "Jira field priority (name); null clears the field"}
+			  },
+			  "required": ["issue_key"],
+			  "additionalProperties": false
+			}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -248,6 +265,18 @@ func TestUpdateIssueDescription(t *testing.T) {
 				"Field values: text, name, option — string; names, options, labels — array of strings; issue_key — key of an issue in an allowed project, e.g. PROJ-123; date — YYYY-MM-DD.\n" +
 				"The update is idempotent: if the error says Jira did not confirm the update, it is safe to retry.",
 		},
+		{
+			name: "с встроенным assignee",
+			cfg:  withUpdateIssueWithAssignee(),
+			want: "Update fields of an existing Jira issue in https://jira.example.com. Only the fields listed for the issue's project can be changed:\n" +
+				"- PROJ: assignee (name), epic_link (issue_key), labels (labels), due_date (date)\n" +
+				"- OTHER: priority (name)\n" +
+				"issue_key: key of an issue in project PROJ or OTHER, e.g. PROJ-123; numeric issue IDs are not accepted.\n" +
+				"Pass at least one field besides issue_key.\n" +
+				"Use null to clear a field; for an Epic Link field null removes the issue from its epic.\n" +
+				"Field values: text, name, option — string; names, options, labels — array of strings; issue_key — key of an issue in an allowed project, e.g. PROJ-123; date — YYYY-MM-DD.\n" +
+				"The update is idempotent: if the error says Jira did not confirm the update, it is safe to retry.",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -272,7 +301,7 @@ func TestTransitionIssueInputSchema(t *testing.T) {
 }
 
 func TestTransitionIssueDescription(t *testing.T) {
-	want := "Transition an existing Jira issue in https://jira.example.com to a target workflow status. Only issues assigned to the token owner can be transitioned.\n" +
+	want := "Transition an existing Jira issue in https://jira.example.com to a target workflow status.\n" +
 		"issue_key: key of an issue in project PROJ, e.g. PROJ-123; numeric issue IDs are not accepted.\n" +
 		"status: name of the target status available in the issue's workflow (matched case-insensitively); if unavailable, the error lists the currently available target statuses.\n" +
 		"If the error says the transition was sent but Jira did not confirm it, check the issue status before retrying."

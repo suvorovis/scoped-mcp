@@ -5,7 +5,7 @@ MCP-серверы для Claude Code. Каждый сервер даёт аге
 | Сервер | Назначение | Документация |
 |---|---|---|
 | `mcp-tg` | Read-only доступ к Telegram: сообщения только из чатов и папок, перечисленных в конфиге. | [README](mcp-tg/README.md), [SETUP](mcp-tg/SETUP.md) |
-| `mcp-jira` | Jira Data Center: создание задач в проектах и типах из конфига, вложения из разрешённых каталогов, комментарии и правка своих комментариев, связи, изменение полей из конфига, смена статуса своих задач. | [README](mcp-jira/README.md), [SETUP](mcp-jira/SETUP.md) |
+| `mcp-jira` | Jira Data Center: создание задач в проектах и типах из конфига, вложения из разрешённых каталогов, комментарии и правка своих комментариев, связи, изменение полей из конфига, смена статуса задач. | [README](mcp-jira/README.md), [SETUP](mcp-jira/SETUP.md) |
 | `mcp-gitlab` | GitLab: комментарии к merge request — общий, к строке дифа, ответ в дискуссию, черновик ревью. | [README](mcp-gitlab/README.md), [SETUP](mcp-gitlab/SETUP.md) |
 | `mcp-confluence` | Confluence Data Center: чтение и запись страниц только внутри поддеревьев из конфига. | [README](mcp-confluence/README.md), [SETUP](mcp-confluence/SETUP.md) |
 

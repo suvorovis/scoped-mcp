@@ -92,13 +92,17 @@ func (t *Toolset) parseUpdateFields(project config.Project, args map[string]any)
 }
 
 func (t *Toolset) parseUpdateField(key string, raw any) (parsedUpdateField, error) {
-	if key == paramSummary {
-		value, err := parseSummaryUpdate(raw)
-		if err != nil {
-			return parsedUpdateField{}, err
-		}
-		return parsedUpdateField{jiraID: paramSummary, value: value}, nil
+	switch key {
+	case paramSummary:
+		return parseSummaryUpdate(raw)
+	case paramAssignee:
+		return parseAssigneeUpdate(raw)
+	default:
+		return t.parseConfiguredUpdateField(key, raw)
 	}
+}
+
+func (t *Toolset) parseConfiguredUpdateField(key string, raw any) (parsedUpdateField, error) {
 	field := t.cfg.Fields[key]
 	if raw == nil {
 		return parsedUpdateField{jiraID: field.Jira, cleared: true}, nil
@@ -110,13 +114,32 @@ func (t *Toolset) parseUpdateField(key string, raw any) (parsedUpdateField, erro
 	return parsedUpdateField{jiraID: field.Jira, value: value}, nil
 }
 
-func parseSummaryUpdate(raw any) (jira.FieldValue, error) {
-	summary, ok := raw.(string)
+func parseSummaryUpdate(raw any) (parsedUpdateField, error) {
+	summary, err := nonBlankString(paramSummary, raw)
+	if err != nil {
+		return parsedUpdateField{}, err
+	}
+	return parsedUpdateField{jiraID: paramSummary, value: jira.FieldValue{Kind: config.KindText, Text: summary}}, nil
+}
+
+func parseAssigneeUpdate(raw any) (parsedUpdateField, error) {
+	if raw == nil {
+		return parsedUpdateField{jiraID: paramAssignee, cleared: true}, nil
+	}
+	username, err := nonBlankString(paramAssignee, raw)
+	if err != nil {
+		return parsedUpdateField{}, err
+	}
+	return parsedUpdateField{jiraID: paramAssignee, value: jira.FieldValue{Kind: config.KindName, Text: username}}, nil
+}
+
+func nonBlankString(param string, raw any) (string, error) {
+	text, ok := raw.(string)
 	if !ok {
-		return jira.FieldValue{}, fmt.Errorf("%w: %s expects a string", ErrFieldValue, paramSummary)
+		return "", fmt.Errorf("%w: %s expects a string", ErrFieldValue, param)
 	}
-	if isBlank(summary) {
-		return jira.FieldValue{}, fmt.Errorf("%w: %s", ErrFieldRequired, paramSummary)
+	if isBlank(text) {
+		return "", fmt.Errorf("%w: %s", ErrFieldRequired, param)
 	}
-	return jira.FieldValue{Kind: config.KindText, Text: summary}, nil
+	return text, nil
 }

@@ -41,12 +41,6 @@ func TestTransitionIssue(t *testing.T) {
 			want:   tools.TransitionIssueOutput{Key: transitionIssueKey, Status: "In Review", URL: transitionIssueURL},
 		},
 		{
-			name:    "задача не на владельце токена → ErrIssueNotAssignedToSelf клиента как есть",
-			input:   tools.TransitionIssueInput{IssueKey: transitionIssueKey, Status: "In Review"},
-			expect:  expectTransition("In Review", jira.TransitionResult{}, jira.ErrIssueNotAssignedToSelf),
-			wantErr: jira.ErrIssueNotAssignedToSelf,
-		},
-		{
 			name:    "переход недоступен → ErrTransitionNotAvailable клиента как есть",
 			input:   tools.TransitionIssueInput{IssueKey: transitionIssueKey, Status: "Done"},
 			expect:  expectTransition("Done", jira.TransitionResult{}, jira.ErrTransitionNotAvailable),
@@ -117,7 +111,7 @@ func TestTransitionIssueOverMCP(t *testing.T) {
 		{
 			name:        "ошибка клиента → IsError",
 			args:        map[string]any{"issue_key": transitionIssueKey, "status": "In Review"},
-			expect:      expectTransition("In Review", jira.TransitionResult{}, jira.ErrIssueNotAssignedToSelf),
+			expect:      expectTransition("In Review", jira.TransitionResult{}, jira.ErrTransitionNotAvailable),
 			wantIsError: true,
 		},
 	}

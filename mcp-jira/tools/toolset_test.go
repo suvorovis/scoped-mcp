@@ -257,6 +257,12 @@ func withUpdateIssueWithSummary() config.Config {
 	return cfg
 }
 
+func withUpdateIssueWithAssignee() config.Config {
+	cfg := withUpdateIssue()
+	cfg.Projects[0].UpdateFields = []string{config.AssigneeField, "epic_link", "labels", "due_date"}
+	return cfg
+}
+
 func withOnlyUpdateIssueEnabled() config.Config {
 	cfg := withUpdateIssue()
 	cfg.Tools.CreateIssue = false

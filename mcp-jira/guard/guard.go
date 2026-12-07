@@ -28,7 +28,7 @@ const (
 	issuePath      = "/rest/api/2/issue"
 	tokenOwnerPath = "/rest/api/2/myself"
 	summaryField   = config.SummaryField
-	assigneeField  = "assignee"
+	assigneeField  = config.AssigneeField
 	projectField   = "project"
 	issueTypeField = "issuetype"
 	keyField       = "key"
@@ -50,7 +50,6 @@ const (
 
 	transitionsPathSuffix = "/transitions"
 	transitionField       = "transition"
-	assigneeLookupQuery   = "fields=assignee"
 
 	createIssueRoute     = "create issue"
 	updateIssueRoute     = "update issue"
@@ -65,7 +64,6 @@ var (
 	ErrForbidden             = errors.New("guard: forbidden")
 	ErrTokenOwnerResponse    = errors.New("guard: token owner response could not be read")
 	ErrCommentAuthorResponse = errors.New("guard: comment author response could not be read")
-	ErrIssueAssigneeResponse = errors.New("guard: issue assignee response could not be read")
 	ErrTransitionsResponse   = errors.New("guard: issue transitions response could not be read")
 
 	errBodyTooLarge = errors.New("body exceeds the size limit")
@@ -111,8 +109,7 @@ type Transport struct {
 	tokenOwner               string
 	commentAuthorsMu         sync.Mutex
 	commentAuthors           map[commentRef]string
-	transitionStateMu        sync.Mutex
-	issueAssignees           map[string]string
+	issueTransitionsMu       sync.Mutex
 	issueTransitions         map[string]allowedTransitionIDs
 }
 
@@ -144,7 +141,6 @@ func New(cfg config.Config, nextTransport http.RoundTripper) (*Transport, error)
 		attachmentRules:          attachmentRulesOf(cfg.Attachments),
 		nextTransport:            nextTransport,
 		commentAuthors:           make(map[commentRef]string),
-		issueAssignees:           make(map[string]string),
 		issueTransitions:         make(map[string]allowedTransitionIDs),
 	}, nil
 }
@@ -180,19 +176,21 @@ func indexProjects(cfg config.Config) allowedProjects {
 func indexUpdatableFields(cfg config.Config) updatableFieldsByProject {
 	updatableFieldsByProject := make(updatableFieldsByProject, len(cfg.Projects))
 	for _, project := range cfg.Projects {
-		updatableFieldsByProject[project.Key] = jiraIDs(cfg.Fields, project.UpdateFields)
+		updatableFieldsByProject[project.Key] = jiraIDs(cfg.Fields, project.UpdateFields, summaryField, assigneeField)
 	}
 	return updatableFieldsByProject
 }
 
-func jiraIDs(fields map[string]config.Field, keys []string) allowedFields {
+func jiraIDs(fields map[string]config.Field, keys []string, builtins ...string) allowedFields {
 	ids := make(allowedFields, len(keys))
 	for _, key := range keys {
-		if key == summaryField {
-			ids[summaryField] = struct{}{}
+		if slices.Contains(builtins, key) {
+			ids[key] = struct{}{}
 			continue
 		}
-		ids[fields[key].Jira] = struct{}{}
+		if field, ok := fields[key]; ok && field.Jira != "" {
+			ids[field.Jira] = struct{}{}
+		}
 	}
 	return ids
 }
@@ -219,15 +217,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		defer func() { _ = req.Body.Close() }()
 	}
-	issueKey, subresource, isIssuePath := t.splitIssuePath(req.URL.Path)
-	isIssueAssigneeLookup := req.Method == http.MethodGet && isIssuePath && subresource == ""
-	allowedQuery := ""
-	if isIssueAssigneeLookup {
-		allowedQuery = assigneeLookupQuery
-	}
-	if err := t.checkOrigin(req, allowedQuery); err != nil {
+	if err := t.checkOrigin(req); err != nil {
 		return nil, err
 	}
+	issueKey, subresource, isIssuePath := t.splitIssuePath(req.URL.Path)
 	commentID, isCommentItem := splitCommentPath(subresource)
 	switch {
 	case req.Method == http.MethodPost && req.URL.Path == t.createIssuePath:
@@ -244,8 +237,6 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.forwardIssueLink(req)
 	case req.Method == http.MethodPut && isIssuePath && subresource == "":
 		return t.forwardUpdateIssue(req, issueKey)
-	case isIssueAssigneeLookup:
-		return t.forwardIssueAssigneeLookup(req, issueKey)
 	case req.Method == http.MethodGet && isIssuePath && subresource == transitionsPathSuffix:
 		return t.forwardTransitionsLookup(req, issueKey)
 	case req.Method == http.MethodPost && isIssuePath && subresource == transitionsPathSuffix:
@@ -550,22 +541,6 @@ func (t *Transport) checkTransitionTarget(rawIssueKey string) error {
 	return nil
 }
 
-func (t *Transport) forwardIssueAssigneeLookup(req *http.Request, rawIssueKey string) (*http.Response, error) {
-	if err := t.checkTransitionTarget(rawIssueKey); err != nil {
-		return nil, err
-	}
-	if req.URL.RawQuery != assigneeLookupQuery || req.URL.ForceQuery {
-		return nil, forbidden("%s: assignee lookup query must be %s", transitionIssueRoute, assigneeLookupQuery)
-	}
-	return t.forwardLookup(
-		req,
-		transitionIssueRoute+": body is not allowed for assignee lookup",
-		ErrIssueAssigneeResponse,
-		func(body []byte) { t.rememberIssueAssignee(rawIssueKey, body) },
-		func() { t.forgetIssueAssignee(rawIssueKey) },
-	)
-}
-
 func (t *Transport) forwardTransitionsLookup(req *http.Request, rawIssueKey string) (*http.Response, error) {
 	if err := t.checkTransitionTarget(rawIssueKey); err != nil {
 		return nil, err
@@ -591,36 +566,24 @@ func (t *Transport) forwardTransitionIssue(req *http.Request, rawIssueKey string
 	if err != nil {
 		return nil, err
 	}
-	if err := t.consumeTransitionAuthorization(rawIssueKey, transitionID); err != nil {
-		return nil, err
+	if !t.consumeAllowedTransitionID(rawIssueKey, transitionID) {
+		return nil, forbidden("%s: transition id %q is not in known transitions for %s", transitionIssueRoute, transitionID, rawIssueKey)
 	}
 	return t.forwardCheckedBody(req, requestBody)
 }
 
-func (t *Transport) consumeTransitionAuthorization(issueKey, transitionID string) error {
-	tokenOwner := t.rememberedTokenOwner()
-	if tokenOwner == "" {
-		return forbidden("%s: before the token owner is known", transitionIssueRoute)
-	}
-	t.transitionStateMu.Lock()
-	defer t.transitionStateMu.Unlock()
-	assignee, ok := t.issueAssignees[issueKey]
-	if !ok {
-		return forbidden("%s: before the issue assignee is known", transitionIssueRoute)
-	}
-	if assignee != tokenOwner {
-		return forbidden("%s: issue %s assignee %s is not the token owner", transitionIssueRoute, issueKey, assignee)
-	}
+func (t *Transport) consumeAllowedTransitionID(issueKey, transitionID string) bool {
+	t.issueTransitionsMu.Lock()
+	defer t.issueTransitionsMu.Unlock()
 	ids, ok := t.issueTransitions[issueKey]
 	if !ok {
-		return forbidden("%s: transition id %q is not in known transitions for %s", transitionIssueRoute, transitionID, issueKey)
+		return false
 	}
 	if _, allowed := ids[transitionID]; !allowed {
-		return forbidden("%s: transition id %q is not in known transitions for %s", transitionIssueRoute, transitionID, issueKey)
+		return false
 	}
 	delete(t.issueTransitions, issueKey)
-	delete(t.issueAssignees, issueKey)
-	return nil
+	return true
 }
 
 func transitionIDFromBody(requestBody []byte) (string, error) {
@@ -642,44 +605,10 @@ func transitionIDFromBody(requestBody []byte) (string, error) {
 	return transitionID, nil
 }
 
-func (t *Transport) rememberIssueAssignee(issueKey string, body []byte) {
-	assignee, ok := decodeIssueAssigneeName(body)
-	t.transitionStateMu.Lock()
-	defer t.transitionStateMu.Unlock()
-	if !ok {
-		delete(t.issueAssignees, issueKey)
-		return
-	}
-	t.issueAssignees[issueKey] = assignee
-}
-
-func (t *Transport) forgetIssueAssignee(issueKey string) {
-	t.transitionStateMu.Lock()
-	defer t.transitionStateMu.Unlock()
-	delete(t.issueAssignees, issueKey)
-}
-
-func decodeIssueAssigneeName(body []byte) (string, bool) {
-	var issue struct {
-		Fields struct {
-			Assignee *struct {
-				Name string `json:"name"`
-			} `json:"assignee"`
-		} `json:"fields"`
-	}
-	if err := json.Unmarshal(body, &issue); err != nil {
-		return "", false
-	}
-	if issue.Fields.Assignee == nil || issue.Fields.Assignee.Name == "" {
-		return "", false
-	}
-	return issue.Fields.Assignee.Name, true
-}
-
 func (t *Transport) rememberIssueTransitions(issueKey string, body []byte) {
 	ids, ok := decodeTransitionIDs(body)
-	t.transitionStateMu.Lock()
-	defer t.transitionStateMu.Unlock()
+	t.issueTransitionsMu.Lock()
+	defer t.issueTransitionsMu.Unlock()
 	if !ok {
 		delete(t.issueTransitions, issueKey)
 		return
@@ -688,8 +617,8 @@ func (t *Transport) rememberIssueTransitions(issueKey string, body []byte) {
 }
 
 func (t *Transport) forgetIssueTransitions(issueKey string) {
-	t.transitionStateMu.Lock()
-	defer t.transitionStateMu.Unlock()
+	t.issueTransitionsMu.Lock()
+	defer t.issueTransitionsMu.Unlock()
 	delete(t.issueTransitions, issueKey)
 }
 
@@ -799,14 +728,12 @@ func (t *Transport) forwardCheckedBody(req *http.Request, body []byte) (*http.Re
 }
 
 func (t *Transport) tokenOwnerLookupAllowed() bool {
-	return t.updateCommentEnabled ||
-		(t.transitionIssueEnabled && len(t.transitionProjects) > 0) ||
-		(t.createIssueEnabled && t.anyProjectAssignsToSelf)
+	return t.updateCommentEnabled || (t.createIssueEnabled && t.anyProjectAssignsToSelf)
 }
 
 func (t *Transport) forwardTokenOwnerLookup(req *http.Request) (*http.Response, error) {
 	if !t.tokenOwnerLookupAllowed() {
-		return nil, forbidden("token owner lookup: requires tools.update_comment, tools.transition_issue with allow_transitions or tools.create_issue with assign_to_self")
+		return nil, forbidden("token owner lookup: requires tools.update_comment or tools.create_issue with assign_to_self")
 	}
 	return t.forwardLookup(
 		req,
@@ -918,7 +845,7 @@ func (t *Transport) rememberedTokenOwner() string {
 	return t.tokenOwner
 }
 
-func (t *Transport) checkOrigin(req *http.Request, allowedQuery string) error {
+func (t *Transport) checkOrigin(req *http.Request) error {
 	switch {
 	case req.URL.Scheme != t.scheme || req.URL.Host != t.host:
 		return forbidden("host %s://%s", req.URL.Scheme, req.URL.Host)
@@ -926,21 +853,11 @@ func (t *Transport) checkOrigin(req *http.Request, allowedQuery string) error {
 		return forbidden("host header %s", req.Host)
 	case req.URL.Opaque != "" || req.URL.RawPath != "":
 		return forbidden("path %s", req.URL.EscapedPath())
-	case !isQueryAllowed(req.URL, allowedQuery):
+	case req.URL.RawQuery != "" || req.URL.ForceQuery:
 		return forbidden("query is not allowed")
 	default:
 		return nil
 	}
-}
-
-func isQueryAllowed(u *url.URL, allowedQuery string) bool {
-	if u.ForceQuery {
-		return false
-	}
-	if u.RawQuery == "" {
-		return true
-	}
-	return allowedQuery != "" && u.RawQuery == allowedQuery
 }
 
 func readBody(body io.Reader, limit int64) ([]byte, error) {

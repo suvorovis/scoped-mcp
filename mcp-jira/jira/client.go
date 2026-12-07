@@ -42,11 +42,10 @@ const (
 	outwardIssueField     = "outwardIssue"
 	transitionsPathSuffix = "/transitions"
 	transitionField       = "transition"
-	assigneeLookupSuffix  = "?fields=assignee"
 	attachmentField       = "file"
 	atlassianTokenHeader  = "X-Atlassian-Token"
 	atlassianTokenNoCheck = "no-check"
-	assigneeField         = "assignee"
+	assigneeField         = config.AssigneeField
 	browsePath            = "/browse/"
 	requestTimeout        = 30 * time.Second
 	maxResponseBytes      = 1 << 20
@@ -64,8 +63,7 @@ var (
 	ErrCommentUpdateUnconfirmed = errors.New("jira: the comment update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry")
 	ErrLinkUnconfirmed          = errors.New("jira: the link was sent but Jira did not confirm it; the link may have been created, check the issue before retrying")
 	ErrUpdateUnconfirmed        = errors.New("jira: the update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry")
-	ErrTransitionCheckUnknown   = errors.New("jira: could not verify the issue assignee or transitions; the issue was not transitioned, it is safe to retry")
-	ErrIssueNotAssignedToSelf   = errors.New("jira: issue is not assigned to you, only issues assigned to the token owner can be transitioned")
+	ErrTransitionCheckUnknown   = errors.New("jira: could not verify the issue transitions; the issue was not transitioned, it is safe to retry")
 	ErrTransitionNotAvailable   = errors.New("jira: no transition to the requested status is available from the current state")
 	ErrTransitionAmbiguous      = errors.New("jira: multiple transitions lead to the requested status")
 	ErrTransitionUnconfirmed    = errors.New("jira: the transition was sent but Jira did not confirm it; check the issue status before retrying")
@@ -428,20 +426,6 @@ func issueTransitionsPath(issueKey string) string {
 }
 
 func (c *Client) TransitionIssue(ctx context.Context, issueKey, status string) (TransitionResult, error) {
-	tokenOwner, err := c.resolveTokenOwner(ctx, transitionCheckUnknown)
-	if err != nil {
-		return TransitionResult{}, err
-	}
-	assignee, err := c.fetchIssueAssignee(ctx, issueKey)
-	if err != nil {
-		return TransitionResult{}, err
-	}
-	if assignee == "" {
-		return TransitionResult{}, fmt.Errorf("%w: %s is unassigned", ErrIssueNotAssignedToSelf, issueKey)
-	}
-	if assignee != tokenOwner {
-		return TransitionResult{}, fmt.Errorf("%w: %s is assigned to %s", ErrIssueNotAssignedToSelf, issueKey, assignee)
-	}
 	transitions, err := c.fetchIssueTransitions(ctx, issueKey)
 	if err != nil {
 		return TransitionResult{}, err
@@ -469,44 +453,6 @@ func (c *Client) postTransition(ctx context.Context, issueKey, transitionID stri
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
 	return c.doIgnoringResponseBody(httpRequest, http.StatusNoContent, transitionUnconfirmed)
-}
-
-func (c *Client) fetchIssueAssignee(ctx context.Context, issueKey string) (string, error) {
-	path := issuePath + "/" + url.PathEscape(issueKey) + assigneeLookupSuffix
-	responseBody, err := c.getResponseBody(ctx, path, transitionCheckUnknown)
-	if err != nil {
-		return "", err
-	}
-	return parseIssueAssigneeName(responseBody)
-}
-
-func parseIssueAssigneeName(responseBody []byte) (string, error) {
-	var issue struct {
-		Fields map[string]json.RawMessage `json:"fields"`
-	}
-	if err := json.Unmarshal(responseBody, &issue); err != nil {
-		return "", transitionCheckUnknown(err)
-	}
-	if issue.Fields == nil {
-		return "", transitionCheckUnknown(errors.New("no fields object in the response"))
-	}
-	rawAssignee, present := issue.Fields[assigneeField]
-	if !present {
-		return "", transitionCheckUnknown(errors.New("no assignee field in the response"))
-	}
-	if bytes.Equal(bytes.TrimSpace(rawAssignee), []byte("null")) {
-		return "", nil
-	}
-	var assignee struct {
-		Name string `json:"name"`
-	}
-	if err := json.Unmarshal(rawAssignee, &assignee); err != nil {
-		return "", transitionCheckUnknown(err)
-	}
-	if assignee.Name == "" {
-		return "", transitionCheckUnknown(errors.New("no assignee name in the response"))
-	}
-	return assignee.Name, nil
 }
 
 func (c *Client) fetchIssueTransitions(ctx context.Context, issueKey string) ([]jiraTransition, error) {
