@@ -37,7 +37,14 @@ func newServer(cfg config.Config, configPath, token string, nextTransport http.R
 	jiraClient := jira.New(cfg.BaseURL, token, guardTransport)
 
 	mcpServer := mcp.NewServer(&mcp.Implementation{Name: "mcp-jira", Version: version}, nil)
-	clients := tools.Clients{Creator: jiraClient, Attacher: jiraClient, Commenter: jiraClient, Linker: jiraClient, Updater: jiraClient}
+	clients := tools.Clients{
+		Creator:        jiraClient,
+		Attacher:       jiraClient,
+		Commenter:      jiraClient,
+		CommentUpdater: jiraClient,
+		Linker:         jiraClient,
+		Updater:        jiraClient,
+	}
 	tools.New(clients, cfg, configPath).Register(mcpServer)
 	return mcpServer, nil
 }

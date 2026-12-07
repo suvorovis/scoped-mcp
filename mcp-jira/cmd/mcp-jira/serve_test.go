@@ -43,6 +43,12 @@ func withAddComment() config.Config {
 	return cfg
 }
 
+func withUpdateComment() config.Config {
+	cfg := serveConfig
+	cfg.Tools.UpdateComment = true
+	return cfg
+}
+
 func withLinkIssues() config.Config {
 	cfg := serveConfig
 	cfg.Tools.LinkIssues = true
@@ -75,6 +81,10 @@ func withAddCommentOnly() config.Config {
 	return withoutCreateIssue(withAddComment())
 }
 
+func withUpdateCommentOnly() config.Config {
+	return withoutCreateIssue(withUpdateComment())
+}
+
 func withLinkIssuesOnly() config.Config {
 	return withoutCreateIssue(withLinkIssues())
 }
@@ -102,6 +112,8 @@ func TestNewServerListsTools(t *testing.T) {
 		{name: "включён только attach_files", cfg: withAttachFilesOnly("/home/bot/out"), wantToolNames: []string{"attach_files"}},
 		{name: "включены create_issue и add_comment", cfg: withAddComment(), wantToolNames: []string{"add_comment", "create_issue"}},
 		{name: "включён только add_comment", cfg: withAddCommentOnly(), wantToolNames: []string{"add_comment"}},
+		{name: "включены create_issue и update_comment", cfg: withUpdateComment(), wantToolNames: []string{"create_issue", "update_comment"}},
+		{name: "включён только update_comment", cfg: withUpdateCommentOnly(), wantToolNames: []string{"update_comment"}},
 		{name: "включены create_issue и link_issues", cfg: withLinkIssues(), wantToolNames: []string{"create_issue", "link_issues"}},
 		{name: "включён только link_issues", cfg: withLinkIssuesOnly(), wantToolNames: []string{"link_issues"}},
 		{name: "включён только update_issue", cfg: withUpdateIssueOnly(), wantToolNames: []string{"update_issue"}},
@@ -183,6 +195,90 @@ func TestNewServerAddCommentPassesGuard(t *testing.T) {
 	structured, err := json.Marshal(result.StructuredContent)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"issue_key":"PROJ-1","id":"10100","url":"https://jira.example.com/browse/PROJ-1?focusedCommentId=10100#comment-10100"}`, string(structured))
+}
+
+func TestNewServerUpdateCommentPassesGuard(t *testing.T) {
+	nextTransport := mocks.NewMockRoundTripper(gomock.NewController(t))
+	gomock.InOrder(
+		nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(sent *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, sent.Method)
+			require.Equal(t, "https://jira.example.com/rest/api/2/myself", sent.URL.String())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"name":"token.owner"}`)),
+			}, nil
+		}),
+		nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(sent *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, sent.Method)
+			require.Equal(t, "https://jira.example.com/rest/api/2/issue/PROJ-1/comment/10100", sent.URL.String())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"10100","author":{"name":"token.owner"},"body":"old"}`)),
+			}, nil
+		}),
+		nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(sent *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodPut, sent.Method)
+			require.Equal(t, "https://jira.example.com/rest/api/2/issue/PROJ-1/comment/10100", sent.URL.String())
+			sentBody, err := io.ReadAll(sent.Body)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"body":"h3. Обновлённый итог"}`, string(sentBody))
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"10100"}`)),
+			}, nil
+		}),
+	)
+	server, err := newServer(withUpdateCommentOnly(), unusedConfigPath, "pat-secret", nextTransport)
+	require.NoError(t, err)
+
+	result, err := connectServer(t, server).CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "update_comment",
+		Arguments: map[string]any{"issue_key": "PROJ-1", "comment_id": "10100", "body": "h3. Обновлённый итог"},
+	})
+
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	structured, err := json.Marshal(result.StructuredContent)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"issue_key":"PROJ-1","id":"10100","url":"https://jira.example.com/browse/PROJ-1?focusedCommentId=10100#comment-10100"}`, string(structured))
+}
+
+func TestNewServerUpdateCommentRejectsForeignComment(t *testing.T) {
+	nextTransport := mocks.NewMockRoundTripper(gomock.NewController(t))
+	gomock.InOrder(
+		nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(sent *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, sent.Method)
+			require.Equal(t, "https://jira.example.com/rest/api/2/myself", sent.URL.String())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"name":"token.owner"}`)),
+			}, nil
+		}),
+		nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(sent *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, sent.Method)
+			require.Equal(t, "https://jira.example.com/rest/api/2/issue/PROJ-1/comment/10100", sent.URL.String())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"10100","author":{"name":"someone.else"},"body":"secret"}`)),
+			}, nil
+		}),
+	)
+	server, err := newServer(withUpdateCommentOnly(), unusedConfigPath, "pat-secret", nextTransport)
+	require.NoError(t, err)
+
+	result, err := connectServer(t, server).CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "update_comment",
+		Arguments: map[string]any{"issue_key": "PROJ-1", "comment_id": "10100", "body": "h3. Попытка"},
+	})
+
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	require.NotEmpty(t, result.Content)
 }
 
 func TestNewServerLinkIssuesPassesGuard(t *testing.T) {

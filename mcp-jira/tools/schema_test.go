@@ -117,6 +117,32 @@ func TestAddCommentDescription(t *testing.T) {
 	require.Equal(t, want, tools.AddCommentDescription(withAddComment()))
 }
 
+func TestUpdateCommentInputSchema(t *testing.T) {
+	got, err := json.Marshal(tools.UpdateCommentInputSchema())
+	require.NoError(t, err)
+
+	require.JSONEq(t, `{
+	  "type": "object",
+	  "properties": {
+	    "issue_key":  {"type": "string", "pattern": "^[A-Z][A-Z0-9_]+-[1-9][0-9]*$", "description": "Key of the issue the comment belongs to, e.g. PROJ-123"},
+	    "comment_id": {"type": "string", "pattern": "^[1-9][0-9]*$", "description": "Numeric ID of the comment to update, e.g. 10100"},
+	    "body":       {"type": "string", "minLength": 1, "description": "Replacement comment text in Jira wiki markup"}
+	  },
+	  "required": ["issue_key", "comment_id", "body"],
+	  "additionalProperties": false
+	}`, string(got))
+}
+
+func TestUpdateCommentDescription(t *testing.T) {
+	want := "Update an existing comment on a Jira issue in https://jira.example.com. Only comments authored by the token owner can be updated.\n" +
+		"issue_key: key of an issue in project PROJ or OTHER or SUPPORT, e.g. PROJ-123; numeric issue IDs are not accepted.\n" +
+		"comment_id: numeric comment ID (positive integer, e.g. 10100).\n" +
+		"body: replacement comment text in Jira wiki markup (h3. heading, *bold*, {code}...{code}, [text|url]); must not be blank.\n" +
+		"The update is idempotent: if the error says Jira did not confirm the update, it is safe to retry."
+
+	require.Equal(t, want, tools.UpdateCommentDescription(withUpdateComment()))
+}
+
 func TestLinkIssuesInputSchema(t *testing.T) {
 	got, err := json.Marshal(tools.LinkIssuesInputSchema(withLinkIssues()))
 	require.NoError(t, err)

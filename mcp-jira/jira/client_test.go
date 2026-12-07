@@ -467,9 +467,14 @@ func TestCreateIssueRemembersTokenOwnerOnlyAfterSuccess(t *testing.T) {
 
 func expectTokenOwnerLookup(t *testing.T, mockTransport *mocks.MockRoundTripper) *gomock.Call {
 	t.Helper()
+	return expectGet(t, mockTransport, tokenOwnerURL)
+}
+
+func expectGet(t *testing.T, mockTransport *mocks.MockRoundTripper, wantURL string) *gomock.Call {
+	t.Helper()
 	return mockTransport.EXPECT().RoundTrip(gomock.Any()).Do(func(sent *http.Request) {
 		require.Equal(t, http.MethodGet, sent.Method)
-		require.Equal(t, tokenOwnerURL, sent.URL.String())
+		require.Equal(t, wantURL, sent.URL.String())
 		require.Equal(t, "Bearer "+token, sent.Header.Get("Authorization"))
 		require.Equal(t, "application/json", sent.Header.Get("Accept"))
 		require.True(t, sent.Body == nil || sent.Body == http.NoBody)
@@ -861,6 +866,357 @@ func TestAddCommentTransportError(t *testing.T) {
 			require.NotErrorIs(t, err, jira.ErrMaybeCreated)
 		})
 	}
+}
+
+const (
+	commentID            = "10100"
+	commentItemAPIURL    = commentAPIURL + "/" + commentID
+	ownCommentJSON       = `{"id":"10100","author":{"name":"token.owner"},"body":"old"}`
+	otherCommentJSON     = `{"id":"10100","author":{"name":"someone.else"},"body":"old"}`
+	updatedCommentBrowse = jiraBaseURL + "/browse/PROJ-7790?focusedCommentId=10100#comment-10100"
+)
+
+func TestUpdateComment(t *testing.T) {
+	errNetwork := errors.New("connection reset")
+	tests := []struct {
+		name       string
+		baseURL    string
+		expect     func(t *testing.T, mockTransport *mocks.MockRoundTripper)
+		want       jira.Comment
+		wantErr    error
+		wantNotErr error
+	}{
+		{
+			name:    "свой комментарий → GET myself, GET comment, PUT comment, 200 — успех",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusOK, ownCommentJSON), nil),
+					expectJSONPut(t, mockTransport, commentItemAPIURL, commentBody).Return(jsonResponse(http.StatusOK, `{"id":"10100"}`), nil),
+				)
+			},
+			want: jira.Comment{ID: commentID, URL: updatedCommentBrowse},
+		},
+		{
+			name:    "base_url с путём → путь в запросах и ссылке",
+			baseURL: jiraBaseURL + "/jira",
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				prefixedCommentURL := jiraBaseURL + "/jira/rest/api/2/issue/PROJ-7790/comment/10100"
+				gomock.InOrder(
+					expectGet(t, mockTransport, jiraBaseURL+"/jira/rest/api/2/myself").Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, prefixedCommentURL).Return(jsonResponse(http.StatusOK, ownCommentJSON), nil),
+					expectJSONPut(t, mockTransport, prefixedCommentURL, commentBody).Return(jsonResponse(http.StatusOK, `{"id":"10100"}`), nil),
+				)
+			},
+			want: jira.Comment{ID: commentID, URL: jiraBaseURL + "/jira/browse/PROJ-7790?focusedCommentId=10100#comment-10100"},
+		},
+		{
+			name:    "чужой комментарий → ErrCommentNotOwn, PUT не отправляется",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusOK, otherCommentJSON), nil),
+				)
+			},
+			wantErr: jira.ErrCommentNotOwn,
+		},
+		{
+			name:    "GET myself 401 → ErrUnauthorized",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				expectTokenOwnerLookup(t, mockTransport).Return(emptyResponse(http.StatusUnauthorized), nil)
+			},
+			wantErr:    jira.ErrUnauthorized,
+			wantNotErr: jira.ErrCommentAuthorUnknown,
+		},
+		{
+			name:    "GET myself 500 → ErrCommentAuthorUnknown и StatusError",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusInternalServerError, `{"errorMessages":["Down"]}`), nil)
+			},
+			wantErr: errors.Join(jira.ErrCommentAuthorUnknown, &jira.StatusError{
+				StatusCode: http.StatusInternalServerError,
+				Messages:   []string{"Down"},
+			}),
+			wantNotErr: jira.ErrTokenOwnerUnknown,
+		},
+		{
+			name:    "GET myself без name → ErrCommentAuthorUnknown",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"displayName":"Owner"}`), nil)
+			},
+			wantErr:    jira.ErrCommentAuthorUnknown,
+			wantNotErr: jira.ErrTokenOwnerUnknown,
+		},
+		{
+			name:    "GET myself сетевая ошибка → ErrCommentAuthorUnknown",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				expectTokenOwnerLookup(t, mockTransport).Return(nil, errNetwork)
+			},
+			wantErr:    errors.Join(jira.ErrCommentAuthorUnknown, errNetwork),
+			wantNotErr: jira.ErrTokenOwnerUnknown,
+		},
+		{
+			name:    "GET myself отказ guard → проходит как есть",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				expectTokenOwnerLookup(t, mockTransport).Return(nil, guard.ErrForbidden)
+			},
+			wantErr:    guard.ErrForbidden,
+			wantNotErr: jira.ErrCommentAuthorUnknown,
+		},
+		{
+			name:    "GET comment 204 (неожиданный 2xx) → ErrCommentAuthorUnknown",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(emptyResponse(http.StatusNoContent), nil),
+				)
+			},
+			wantErr: jira.ErrCommentAuthorUnknown,
+		},
+		{
+			name:    "GET comment 302 редирект → StatusError 302",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(redirectResponse("https://login.example.com/"), nil),
+				)
+			},
+			wantErr:    &jira.StatusError{StatusCode: http.StatusFound},
+			wantNotErr: jira.ErrCommentAuthorUnknown,
+		},
+		{
+			name:    "GET comment сетевая ошибка → ErrCommentAuthorUnknown",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(nil, errNetwork),
+				)
+			},
+			wantErr:    errors.Join(jira.ErrCommentAuthorUnknown, errNetwork),
+			wantNotErr: guard.ErrForbidden,
+		},
+		{
+			name:    "GET comment 401 → ErrUnauthorized",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(emptyResponse(http.StatusUnauthorized), nil),
+				)
+			},
+			wantErr:    jira.ErrUnauthorized,
+			wantNotErr: jira.ErrCommentAuthorUnknown,
+		},
+		{
+			name:    "GET comment 404 → StatusError",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusNotFound, `{"errorMessages":["Comment not found"]}`), nil),
+				)
+			},
+			wantErr:    &jira.StatusError{StatusCode: http.StatusNotFound, Messages: []string{"Comment not found"}},
+			wantNotErr: jira.ErrCommentAuthorUnknown,
+		},
+		{
+			name:    "GET comment 500 → ErrCommentAuthorUnknown и StatusError",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusInternalServerError, `{"errorMessages":["DB down"]}`), nil),
+				)
+			},
+			wantErr: errors.Join(jira.ErrCommentAuthorUnknown, &jira.StatusError{
+				StatusCode: http.StatusInternalServerError,
+				Messages:   []string{"DB down"},
+			}),
+		},
+		{
+			name:    "GET comment без author.name → ErrCommentAuthorUnknown",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusOK, `{"id":"10100","author":{}}`), nil),
+				)
+			},
+			wantErr: jira.ErrCommentAuthorUnknown,
+		},
+		{
+			name:    "GET comment не JSON → ErrCommentAuthorUnknown",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(htmlResponse(http.StatusOK, `<html>login</html>`), nil),
+				)
+			},
+			wantErr: jira.ErrCommentAuthorUnknown,
+		},
+		{
+			name:    "GET comment ErrCommentAuthorResponse от guard → ErrCommentAuthorUnknown",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(nil, guard.ErrCommentAuthorResponse),
+				)
+			},
+			wantErr: errors.Join(jira.ErrCommentAuthorUnknown, guard.ErrCommentAuthorResponse),
+		},
+		{
+			name:    "GET comment отказ guard → проходит как есть",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(nil, guard.ErrForbidden),
+				)
+			},
+			wantErr:    guard.ErrForbidden,
+			wantNotErr: jira.ErrCommentAuthorUnknown,
+		},
+		{
+			name:    "PUT 201 (неожиданный 2xx) → ErrCommentUpdateUnconfirmed",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusOK, ownCommentJSON), nil),
+					expectJSONPut(t, mockTransport, commentItemAPIURL, commentBody).Return(emptyResponse(http.StatusCreated), nil),
+				)
+			},
+			wantErr: jira.ErrCommentUpdateUnconfirmed,
+		},
+		{
+			name:    "PUT 401 → ErrUnauthorized",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusOK, ownCommentJSON), nil),
+					expectJSONPut(t, mockTransport, commentItemAPIURL, commentBody).Return(emptyResponse(http.StatusUnauthorized), nil),
+				)
+			},
+			wantErr:    jira.ErrUnauthorized,
+			wantNotErr: jira.ErrCommentUpdateUnconfirmed,
+		},
+		{
+			name:    "PUT 400 → StatusError",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusOK, ownCommentJSON), nil),
+					expectJSONPut(t, mockTransport, commentItemAPIURL, commentBody).Return(jsonResponse(http.StatusBadRequest, `{"errors":{"body":"Comment body cannot be empty."}}`), nil),
+				)
+			},
+			wantErr:    &jira.StatusError{StatusCode: http.StatusBadRequest, FieldErrors: map[string]string{"body": "Comment body cannot be empty."}},
+			wantNotErr: jira.ErrCommentUpdateUnconfirmed,
+		},
+		{
+			name:    "PUT 302 редирект → StatusError 302",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusOK, ownCommentJSON), nil),
+					expectJSONPut(t, mockTransport, commentItemAPIURL, commentBody).Return(redirectResponse("https://login.example.com/"), nil),
+				)
+			},
+			wantErr:    &jira.StatusError{StatusCode: http.StatusFound},
+			wantNotErr: jira.ErrCommentUpdateUnconfirmed,
+		},
+		{
+			name:    "PUT 500 → ErrCommentUpdateUnconfirmed и StatusError",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusOK, ownCommentJSON), nil),
+					expectJSONPut(t, mockTransport, commentItemAPIURL, commentBody).Return(jsonResponse(http.StatusInternalServerError, `{"errorMessages":["DB down"]}`), nil),
+				)
+			},
+			wantErr: errors.Join(jira.ErrCommentUpdateUnconfirmed, &jira.StatusError{
+				StatusCode: http.StatusInternalServerError,
+				Messages:   []string{"DB down"},
+			}),
+		},
+		{
+			name:    "PUT сетевая ошибка → ErrCommentUpdateUnconfirmed с причиной",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusOK, ownCommentJSON), nil),
+					expectJSONPut(t, mockTransport, commentItemAPIURL, commentBody).Return(nil, errNetwork),
+				)
+			},
+			wantErr:    errors.Join(jira.ErrCommentUpdateUnconfirmed, errNetwork),
+			wantNotErr: guard.ErrForbidden,
+		},
+		{
+			name:    "PUT отказ guard → проходит как есть",
+			baseURL: jiraBaseURL,
+			expect: func(t *testing.T, mockTransport *mocks.MockRoundTripper) {
+				gomock.InOrder(
+					expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+					expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusOK, ownCommentJSON), nil),
+					expectJSONPut(t, mockTransport, commentItemAPIURL, commentBody).Return(nil, guard.ErrForbidden),
+				)
+			},
+			wantErr:    guard.ErrForbidden,
+			wantNotErr: jira.ErrCommentUpdateUnconfirmed,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockTransport := mocks.NewMockRoundTripper(gomock.NewController(t))
+			tt.expect(t, mockTransport)
+
+			got, err := jira.New(tt.baseURL, token, mockTransport).UpdateComment(t.Context(), commentIssueKey, commentID, commentText)
+
+			require.Equal(t, tt.want, got)
+			requireMatchingError(t, tt.wantErr, err)
+			if tt.wantNotErr != nil {
+				require.NotErrorIs(t, err, tt.wantNotErr)
+			}
+			require.NotErrorIs(t, err, jira.ErrMaybeCreated)
+		})
+	}
+}
+
+func TestUpdateCommentCachesTokenOwner(t *testing.T) {
+	mockTransport := mocks.NewMockRoundTripper(gomock.NewController(t))
+	secondCommentURL := commentAPIURL + "/10101"
+	gomock.InOrder(
+		expectTokenOwnerLookup(t, mockTransport).Return(jsonResponse(http.StatusOK, `{"name":"token.owner"}`), nil),
+		expectGet(t, mockTransport, commentItemAPIURL).Return(jsonResponse(http.StatusOK, ownCommentJSON), nil),
+		expectJSONPut(t, mockTransport, commentItemAPIURL, commentBody).Return(jsonResponse(http.StatusOK, `{"id":"10100"}`), nil),
+		expectGet(t, mockTransport, secondCommentURL).Return(jsonResponse(http.StatusOK, `{"id":"10101","author":{"name":"token.owner"}}`), nil),
+		expectJSONPut(t, mockTransport, secondCommentURL, commentBody).Return(jsonResponse(http.StatusOK, `{"id":"10101"}`), nil),
+	)
+	client := jira.New(jiraBaseURL, token, mockTransport)
+
+	first, err := client.UpdateComment(t.Context(), commentIssueKey, commentID, commentText)
+	require.NoError(t, err)
+	require.Equal(t, commentID, first.ID)
+
+	second, err := client.UpdateComment(t.Context(), commentIssueKey, "10101", commentText)
+	require.NoError(t, err)
+	require.Equal(t, "10101", second.ID)
 }
 
 const (

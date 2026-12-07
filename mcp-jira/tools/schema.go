@@ -16,6 +16,7 @@ const (
 	paramIssueType = "issue_type"
 	paramSummary   = config.SummaryField
 	paramIssueKey  = "issue_key"
+	paramCommentID = "comment_id"
 	paramPaths     = "paths"
 	paramBody      = "body"
 	paramRelation  = "relation"
@@ -237,6 +238,30 @@ func AddCommentDescription(cfg config.Config) string {
 	fmt.Fprintf(&text, "%s: comment text in Jira wiki markup (h3. heading, *bold*, {code}...{code}, [text|url]); must not be blank.\n", paramBody)
 	text.WriteString("If the error says the comment was sent but Jira did not confirm it, the comment may have been added: " +
 		"Jira does not deduplicate comments, so check the issue before retrying.")
+	return text.String()
+}
+
+func UpdateCommentInputSchema() *jsonschema.Schema {
+	bodyMinLength := 1
+	return &jsonschema.Schema{
+		Type: "object",
+		Properties: map[string]*jsonschema.Schema{
+			paramIssueKey:  issueKeySchema("Key of the issue the comment belongs to, e.g. PROJ-123"),
+			paramCommentID: {Type: "string", Pattern: config.CommentIDExpr, Description: "Numeric ID of the comment to update, e.g. 10100"},
+			paramBody:      {Type: "string", MinLength: &bodyMinLength, Description: "Replacement comment text in Jira wiki markup"},
+		},
+		Required:             []string{paramIssueKey, paramCommentID, paramBody},
+		AdditionalProperties: noAdditionalProperties(),
+	}
+}
+
+func UpdateCommentDescription(cfg config.Config) string {
+	var text strings.Builder
+	fmt.Fprintf(&text, "Update an existing comment on a Jira issue in %s. Only comments authored by the token owner can be updated.\n", cfg.BaseURL)
+	writeIssueKeyRule(&text, cfg.Projects, "key of an issue", paramIssueKey)
+	fmt.Fprintf(&text, "%s: numeric comment ID (positive integer, e.g. 10100).\n", paramCommentID)
+	fmt.Fprintf(&text, "%s: replacement comment text in Jira wiki markup (h3. heading, *bold*, {code}...{code}, [text|url]); must not be blank.\n", paramBody)
+	text.WriteString("The update is idempotent: if the error says Jira did not confirm the update, it is safe to retry.")
 	return text.String()
 }
 

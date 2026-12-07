@@ -91,11 +91,12 @@ type IssueLink struct {
 }
 
 type Tools struct {
-	CreateIssue bool `yaml:"create_issue,omitempty"`
-	AttachFiles bool `yaml:"attach_files,omitempty"`
-	AddComment  bool `yaml:"add_comment,omitempty"`
-	LinkIssues  bool `yaml:"link_issues,omitempty"`
-	UpdateIssue bool `yaml:"update_issue,omitempty"`
+	CreateIssue   bool `yaml:"create_issue,omitempty"`
+	AttachFiles   bool `yaml:"attach_files,omitempty"`
+	AddComment    bool `yaml:"add_comment,omitempty"`
+	UpdateComment bool `yaml:"update_comment,omitempty"`
+	LinkIssues    bool `yaml:"link_issues,omitempty"`
+	UpdateIssue   bool `yaml:"update_issue,omitempty"`
 }
 
 type SecretsMode string
@@ -153,9 +154,10 @@ const (
 	issueNumberFragment = `-[1-9][0-9]*`
 	IssueKeyExpr        = `^` + projectKeyFragment + issueNumberFragment + `$`
 
-	SummaryField = "summary"
-	DateExpr     = `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`
-	dateLayout   = "2006-01-02"
+	SummaryField  = "summary"
+	DateExpr      = `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`
+	dateLayout    = "2006-01-02"
+	CommentIDExpr = `^[1-9][0-9]*$`
 )
 
 var (
@@ -163,6 +165,7 @@ var (
 	projectKeyPattern       = regexp.MustCompile(`^` + projectKeyFragment + `$`)
 	issueKeyPattern         = regexp.MustCompile(`^(?P<project>` + projectKeyFragment + `)` + issueNumberFragment + `$`)
 	datePattern             = regexp.MustCompile(DateExpr)
+	commentIDPattern        = regexp.MustCompile(CommentIDExpr)
 	reservedJiraFieldIDs    = []string{"project", "issuetype", SummaryField, "issuelinks", "assignee"}
 	reservedConfigFieldKeys = []string{"project", "issue_type", SummaryField, "assignee", "issue_key"}
 )
@@ -318,7 +321,7 @@ func (c Config) validate() error {
 }
 
 func (c Config) validateTools() error {
-	if !c.Tools.CreateIssue && !c.Tools.AttachFiles && !c.Tools.AddComment && !c.Tools.LinkIssues && !c.Tools.UpdateIssue {
+	if !c.Tools.CreateIssue && !c.Tools.AttachFiles && !c.Tools.AddComment && !c.Tools.UpdateComment && !c.Tools.LinkIssues && !c.Tools.UpdateIssue {
 		return ErrNoTools
 	}
 	hasAttachmentsSection := c.Attachments != nil
@@ -500,6 +503,10 @@ func IsValidDate(raw string) bool {
 	}
 	_, err := time.Parse(dateLayout, raw)
 	return err == nil
+}
+
+func IsValidCommentID(raw string) bool {
+	return commentIDPattern.MatchString(raw)
 }
 
 func validateBaseURL(raw string) error {

@@ -1,15 +1,16 @@
 # mcp-jira
 
-MCP-сервер для Jira Data Center (`https://jira.example.com`), умеющий пять вещей: создавать задачи в проектах и типах из конфига с полями, разрешёнными для типа, прикладывать к задачам этих проектов файлы из разрешённых каталогов, добавлять к ним комментарии, связывать задачи этих проектов отношениями из конфига и менять у них поля из `update_fields` проекта (например, переносить задачу в другой эпик или убирать из эпика). Чтение, поиск, правка других полей и удаление (в том числе комментариев и связей), переходы, связи с типом вне `issue_links` и любые другие вызовы API невозможны; какая задача окажется на какой стороне связи, guard не сверяет (см. абзац о сторонах связи в разделе guard).
+MCP-сервер для Jira Data Center (`https://jira.example.com`), умеющий шесть вещей: создавать задачи в проектах и типах из конфига с полями, разрешёнными для типа, прикладывать к задачам этих проектов файлы из разрешённых каталогов, добавлять к ним комментарии, править собственные комментарии, связывать задачи этих проектов отношениями из конфига и менять у них поля из `update_fields` проекта (например, переносить задачу в другой эпик или убирать из эпика). Чтение задач и списка комментариев, поиск, правка чужих комментариев и других полей, удаление (в том числе комментариев и связей), переходы, связи с типом вне `issue_links` и любые другие вызовы API невозможны; какая задача окажется на какой стороне связи, guard не сверяет (см. абзац о сторонах связи в разделе guard).
 
 Каждый исходящий HTTP-запрос проходит через guard (`http.RoundTripper`), который пропускает только:
 
 - `POST <base_url>/rest/api/2/issue` с проверенным телом — создание задачи, только при `tools.create_issue: true`;
 - `POST <base_url>/rest/api/2/issue/<KEY>/attachments` с одним проверенным файлом — только при `tools.attach_files: true` и разделе `attachments`;
 - `POST <base_url>/rest/api/2/issue/<KEY>/comment` с телом `{"body": "<текст>"}` — только при `tools.add_comment: true`;
+- `GET <base_url>/rest/api/2/issue/<KEY>/comment/<ID>` без тела (для сверки автора; текст комментария наружу не возвращается) и `PUT <base_url>/rest/api/2/issue/<KEY>/comment/<ID>` с телом `{"body": "<текст>"}` только для комментариев, автор которых совпал с владельцем токена, — только при `tools.update_comment: true`;
 - `POST <base_url>/rest/api/2/issueLink` с телом ровно `{"type":{"name":…},"inwardIssue":{"key":…},"outwardIssue":{"key":…}}` — только при `tools.link_issues: true` и непустом `issue_links`;
 - `PUT <base_url>/rest/api/2/issue/<KEY>` с телом ровно `{"fields": {…}}`, где ключи `fields` — ID полей Jira из `update_fields` проекта задачи, — только при `tools.update_issue: true`;
-- `GET <base_url>/rest/api/2/myself` без тела — владелец токена, только при `tools.create_issue: true` и `assign_to_self` хотя бы у одного проекта.
+- `GET <base_url>/rest/api/2/myself` без тела — владелец токена, только при `tools.update_comment: true` или при `tools.create_issue: true` и `assign_to_self` хотя бы у одного проекта.
 
 ## Установка и настройка
 
@@ -62,6 +63,7 @@ tools:
   create_issue: true
   attach_files: true
   add_comment: true
+  update_comment: true
   link_issues: true
   update_issue: true
 
@@ -97,9 +99,9 @@ issue_links:
 ```
 
 - `secrets` — `env` (по умолчанию), `file` или `keychain` (только macOS), иначе `ErrSecretsMode`; `secrets_dir` и `keychain_path` — см. «Хранение токена».
-- `tools` — какие инструменты включены (см. «Инструмент»): `create_issue`, `attach_files`, `add_comment`, `link_issues` и `update_issue`, по умолчанию все `false`. Должен быть включён хотя бы один. Выключенного инструмента нет в списке, и guard не пропускает его запросы.
+- `tools` — какие инструменты включены (см. «Инструмент»): `create_issue`, `attach_files`, `add_comment`, `update_comment`, `link_issues` и `update_issue`, по умолчанию все `false`. Должен быть включён хотя бы один. Выключенного инструмента нет в списке, и guard не пропускает его запросы.
 - `fields` — общий словарь полей для `create_issue` и `update_issue`: из него разрешаются поля типам задач (`issue_types[].fields`) и полям изменения (`update_fields`). Ключ — имя параметра инструмента `create_issue` и `update_issue` (см. «Инструмент»), `jira` — ID поля в Jira, `kind` — как значение превращается в JSON, `required` — поле обязательно у каждого типа, которому оно разрешено.
-- `projects` — разрешённые проекты для всех инструментов; у проекта для `create_issue` — разрешённые типы: имя (его передают в параметре `issue_type`), ID типа в Jira (строка в кавычках) и список полей из `fields`. `issue_types` и `assign_to_self` нужны только `create_issue`, `update_fields` — только `update_issue`: без них проект задаётся одним `key` и доступен только `attach_files`, `add_comment` и `link_issues`, например `projects: [{key: PROJ}]`; проекта без `issue_types` в `create_issue` нет. У `add_comment` других настроек нет.
+- `projects` — разрешённые проекты для всех инструментов; у проекта для `create_issue` — разрешённые типы: имя (его передают в параметре `issue_type`), ID типа в Jira (строка в кавычках) и список полей из `fields`. `issue_types` и `assign_to_self` нужны только `create_issue`, `update_fields` — только `update_issue`: без них проект задаётся одним `key` и доступен только `attach_files`, `add_comment`, `update_comment` и `link_issues`, например `projects: [{key: PROJ}]`; проекта без `issue_types` в `create_issue` нет. У `add_comment` и `update_comment` других настроек нет.
 - `update_fields` у проекта — ключи из `fields` (и встроенное `summary`), которые `update_issue` может менять у задач этого проекта; `required` при изменении не учитывается. Пример — `epic_link: {jira: customfield_10201, kind: issue_key}` в `fields` и `update_fields: [epic_link]` у PROJ: перенос задачи между эпиками и удаление из эпика. Проект без `update_fields` задаётся как обычно, но изменить у его задач ничего нельзя. При `update_issue` без `create_issue` проекту хватает `key` и `update_fields`, например `projects: [{key: PROJ, update_fields: [epic_link]}]` (или `projects: [{key: PROJ, update_fields: [summary]}]` без раздела `fields`).
 - `assign_to_self` (по умолчанию `false`) — назначать задачи проекта на владельца токена. Перед первым созданием такой задачи сервер узнаёт логин владельца запросом `GET /rest/api/2/myself`, запоминает его до конца работы процесса и передаёт в Jira `"assignee": {"name": "<логин>"}`. Без этого ключа сервер `assignee` не передаёт, и Jira ставит исполнителя по умолчанию для проекта. Указать другого исполнителя нельзя: параметра `assignee` у инструмента нет.
 - `summary` в `fields` не описывается: в `create_issue` это базовый параметр, обязательный всегда, а для `update_issue` имя `summary` указывается прямо в `update_fields` проекта.
@@ -172,7 +174,7 @@ macOS даёт доступ к элементу без диалога тольк
 
 ## Инструмент
 
-Инструменты включаются флагами раздела `tools`: `create_issue` — при `tools.create_issue: true`, `attach_files` — при `tools.attach_files: true`, `add_comment` — при `tools.add_comment: true`, `link_issues` — при `tools.link_issues: true`, `update_issue` — при `tools.update_issue: true`.
+Инструменты включаются флагами раздела `tools`: `create_issue` — при `tools.create_issue: true`, `attach_files` — при `tools.attach_files: true`, `add_comment` — при `tools.add_comment: true`, `update_comment` — при `tools.update_comment: true`, `link_issues` — при `tools.link_issues: true`, `update_issue` — при `tools.update_issue: true`.
 
 `create_issue`:
 
@@ -256,6 +258,26 @@ macOS даёт доступ к элементу без диалога тольк
 
 Повтор. Если Jira не подтвердила комментарий (`jira.ErrCommentUnconfirmed`, `the comment was sent but Jira did not confirm it; the comment may have been added, check the issue before retrying`), он мог появиться: Jira не отсеивает повторы, и повторный вызов добавит второй такой же комментарий. Сначала проверить задачу. Остальные ошибки означают, что комментарий не добавлен: `401` — выпустить новый токен, `StatusError` с `404` — задачи нет или нет прав на неё, `400` — Jira отклонила текст, отказ guard — запрос не отправлялся.
 
+`update_comment` — только при `tools.update_comment: true`:
+
+| Параметр | Тип | Обязательный |
+|---|---|---|
+| `issue_key` | строка, ключ задачи по шаблону `^[A-Z][A-Z0-9_]+-[1-9][0-9]*$` | да |
+| `comment_id` | строка, числовой ID комментария по шаблону `^[1-9][0-9]*$` | да |
+| `body` | строка, не короче 1 символа | да |
+
+Обновляет текст существующего комментария задачи из `projects`, если комментарий написан владельцем токена. Перед `PUT` сервер узнаёт логин владельца (`GET /rest/api/2/myself`, с кэшированием на время работы процесса) и автора комментария (`GET /rest/api/2/issue/<KEY>/comment/<ID>`, текст комментария наружу не возвращается). Если автор не совпадает с владельцем токена, `PUT` не отправляется (`jira.ErrCommentNotOwn`). `body` — новый текст в Jira wiki markup, уходит как есть без обрезки пробелов; `visibility` и свойства не задаются.
+
+Ответ при успехе: `{"issue_key": "PROJ-7790", "id": "10100", "url": "https://jira.example.com/browse/PROJ-7790?focusedCommentId=10100#comment-10100"}`.
+
+Аргументы проверяются до запроса: сначала MCP SDK по схеме (шаблоны `issue_key` и `comment_id`, непустой `body`, отсутствие параметров вне схемы), затем инструмент (ошибки — `tools.Err…`):
+
+1. `issue_key` выглядит как `PROJ-123`, и `PROJ` есть в `projects` (`ErrIssueKeyInvalid`);
+2. `comment_id` — положительное целое число без ведущих нулей (`ErrCommentIDInvalid`, `comment_id must be a positive integer`);
+3. `body` не пуст после обрезки пробелов (`ErrFieldRequired`, `required field is empty: body`).
+
+Повтор. Обновление идемпотентно: повторный вызов записывает тот же текст. Если не удалось проверить автора (`jira.ErrCommentAuthorUnknown`) или Jira не подтвердила обновление (`jira.ErrCommentUpdateUnconfirmed`), вызов можно повторить. Остальные ошибки: `jira.ErrCommentNotOwn` — чужой комментарий, `401` — выпустить новый токен, `StatusError` с `404` — задачи или комментария нет либо нет прав, `400` — Jira отклонила текст, отказ guard — запрос не отправлялся.
+
 `link_issues` — только при `tools.link_issues: true` (отношения — из раздела `issue_links`):
 
 | Параметр | Тип | Обязательный |
@@ -332,7 +354,13 @@ macOS даёт доступ к элементу без диалога тольк
   - тело не больше 1 MiB и является JSON-объектом с единственным ключом `body`, без повторяющихся ключей и данных после него;
   - `body` — строка, непустая после обрезки пробелов.
 
-  Поэтому `visibility`, `properties` и другие ключи комментария в запрос не попадают, а чтение, правка и удаление комментариев (`GET`, `PUT`, `DELETE`) отклоняются. Как и у вложений, guard проверяет ключ задачи, а не её фактический проект.
+  Поэтому `visibility`, `properties` и другие ключи комментария в запрос не попадают, а чтение списка комментариев и удаление комментариев (`GET …/comment`, `DELETE …/comment/<ID>`) отклоняются. Как и у вложений, guard проверяет ключ задачи, а не её фактический проект.
+- Правку собственного комментария guard пропускает, только если `tools.update_comment: true` и выполнены все условия:
+  - для сверки автора — `GET <путь base_url>/rest/api/2/issue/<KEY>/comment/<ID>` без тела (схема, хост, `Host`, кодирование пути, query и проверка `<KEY>` — как у создания/вложений; `<ID>` соответствует `^[1-9][0-9]*$`, без подресурсов и завершающего слэша); на ответ `200` guard буферизирует тело (до 1 MiB, при ошибке — `guard.ErrCommentAuthorResponse`), запоминает `author.name` для пары `(<KEY>, <ID>)` и отдаёт ответ клиенту;
+  - для записи — `PUT <путь base_url>/rest/api/2/issue/<KEY>/comment/<ID>`, только если guard уже запомнил логин владельца токена из `GET …/myself` и `author.name` именно этой пары `(<KEY>, <ID>)` из `GET …/comment/<ID>`, и они совпадают;
+  - тело `PUT` — как у добавления комментария: не больше 1 MiB, JSON-объект с единственным ключом `body` (непустая после обрезки пробелов строка), без `visibility`, `properties`, дубликатов ключей и данных после JSON.
+
+  Как и у вложений, guard проверяет ключ задачи, а не её фактический проект.
 - Связь guard пропускает, только если `tools.link_issues: true` и выполнены все условия:
   - метод `POST`; схема, хост, `Host`, кодирование пути и query — как у создания;
   - путь — `<путь base_url>/rest/api/2/issueLink`; путь конкретной связи (`…/issueLink/<id>`) и `…/issueLinkType` не пропускаются;
@@ -351,7 +379,7 @@ macOS даёт доступ к элементу без диалога тольк
   - `fields` — непустой объект, каждый ключ которого — ID поля Jira из `update_fields` проекта задачи (включая `summary`, если оно указано в `update_fields`).
 
   Значения полей guard не проверяет: их форму и `null` проверяет инструмент. Поэтому `update`, `transition`, `properties` и поля вне `update_fields` в запрос не попадают, а `DELETE` задачи и `PUT` на её подресурсы отклоняются. Как и у вложений, guard проверяет ключ задачи, а не её фактический проект.
-- Кроме создания, загрузки файлов, комментариев, связей и изменения задачи, guard пропускает только запрос владельца токена, и только если `tools.create_issue: true` и хотя бы у одного проекта `assign_to_self: true`:
+- Кроме создания, загрузки файлов, комментариев, правки собственных комментариев, связей и изменения задачи, guard пропускает только запрос владельца токена, и только если `tools.update_comment: true`, либо `tools.create_issue: true` и хотя бы у одного проекта `assign_to_self: true`:
   - метод `GET`, путь — `<путь base_url>/rest/api/2/myself`; схема, хост, `Host`, кодирование пути и query — как у создания;
   - тела нет.
 
@@ -359,7 +387,7 @@ macOS даёт доступ к элементу без диалога тольк
 
   Иначе запрос отклоняется до отправки (`guard.ErrForbidden`). Поэтому `update` и `issuelinks` в запрос не попадают, и создание задачи не меняет другие задачи. Флаги `tools` guard проверяет сам, не полагаясь на валидацию конфига: при выключенном `create_issue` создание отклоняется, даже если у проектов заданы типы.
 - Отправляется ровно то тело, которое проверил guard, в том числе при повторной отправке внутри `net/http`. Исходное тело всегда закрывается.
-- Клиент не ходит по редиректам (`CheckRedirect` → `http.ErrUseLastResponse`), таймаут 30 с на запрос, в том числе на загрузку файла, повторов нет: ни создание, ни загрузка, ни комментарий, ни связь не идемпотентны; изменение задачи идемпотентно, но и его клиент сам не повторяет.
+- Клиент не ходит по редиректам (`CheckRedirect` → `http.ErrUseLastResponse`), таймаут 30 с на запрос, в том числе на загрузку файла, повторов нет: ни создание, ни загрузка, ни добавление комментария, ни связь не идемпотентны; изменение задачи и правка комментария идемпотентны, но и их клиент сам не повторяет.
 - Разбор ответа Jira (ошибки — `jira.Err…`, все тексты начинаются с `jira: `):
 
   | Ответ | Результат |
@@ -411,6 +439,21 @@ macOS даёт доступ к элементу без диалога тольк
   | `5xx` | `ErrCommentUnconfirmed` вместе со `StatusError` |
   | `3xx` и `4xx`, кроме `401` | `StatusError`; `404` — задачи нет или нет прав на неё, `400` — Jira отклонила текст |
   | сетевая ошибка или таймаут | `ErrCommentUnconfirmed` с причиной |
+  | отказ guard | `guard: forbidden: …`, запрос не отправлялся |
+
+  Ответ на правку комментария (`GET …/myself`, `GET …/issue/<KEY>/comment/<ID>`, `PUT …/issue/<KEY>/comment/<ID>`):
+
+  | Этап и ответ | Результат |
+  |---|---|
+  | `GET …/myself` не `200`, без `name`, не JSON или сетевая ошибка | `ErrCommentAuthorUnknown` (`401` → `ErrUnauthorized`, отказ guard → `guard: forbidden: …`); комментарий не изменялся |
+  | `GET …/comment/<ID>`: `401` | `ErrUnauthorized` |
+  | `GET …/comment/<ID>`: `3xx`/`4xx`, кроме `401` | `StatusError` (`404` — задачи или комментария нет) |
+  | `GET …/comment/<ID>`: `5xx`, неожиданный `2xx`, без `author.name`, не JSON, сеть или `guard.ErrCommentAuthorResponse` | `ErrCommentAuthorUnknown`; комментарий не изменялся |
+  | `author.name != tokenOwner` | `ErrCommentNotOwn`; `PUT` не отправляется |
+  | `PUT …/comment/<ID>`: `200` | `id` и ссылка на комментарий |
+  | `PUT …/comment/<ID>`: другой `2xx`, `5xx` или сетевая ошибка | `ErrCommentUpdateUnconfirmed` (обновление идемпотентно, повтор безопасен) |
+  | `PUT …/comment/<ID>`: `401` | `ErrUnauthorized` |
+  | `PUT …/comment/<ID>`: `3xx`/`4xx`, кроме `401` | `StatusError` |
   | отказ guard | `guard: forbidden: …`, запрос не отправлялся |
 
   Ответ на связь (`POST …/issueLink`):
@@ -470,7 +513,7 @@ rm -f "$CONFIG"
 
 Ожидается:
 
-- `"id":2` — инструменты, включённые в `tools`: при конфиге выше — `add_comment`, `attach_files`, `create_issue`, `link_issues` и `update_issue`; в описании `update_issue` — строка `- PROJ: epic_link (issue_key)`; в описании `create_issue` `Project PROJ (issues are assigned to the token owner, i.e. the user):` и строки `- Epic: …` и `- История: …`;
+- `"id":2` — инструменты, включённые в `tools`: при конфиге выше — `add_comment`, `attach_files`, `create_issue`, `link_issues`, `update_comment` и `update_issue`; в описании `update_issue` — строка `- PROJ: epic_link (issue_key)`; в описании `create_issue` `Project PROJ (issues are assigned to the token owner, i.e. the user):` и строки `- Epic: …` и `- История: …`;
 - `"id":3` — `isError: true`, текст `… enum: SECRET does not equal any of: [PROJ]`;
 - `"id":4` — `isError: true`, текст `tools: required field is empty: epic_name`;
 - `"id":5` — `isError: true`, текст `tools: update_issue needs at least one field besides issue_key: PROJ-1`.

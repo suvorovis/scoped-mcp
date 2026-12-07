@@ -50,7 +50,7 @@ mkdir -p ~/.config/mcp-jira && chmod 700 ~/.config/mcp-jira
 base_url: https://jira.example.com
 secrets: keychain
 
-tools: {create_issue: true, attach_files: true, add_comment: true, link_issues: true, update_issue: true}
+tools: {create_issue: true, attach_files: true, add_comment: true, update_comment: true, link_issues: true, update_issue: true}
 
 fields:
   description: {jira: description,       kind: text}
@@ -87,7 +87,7 @@ cat ~/.config/mcp-jira/config.yaml
 
 Пути хранилищ по умолчанию — `~/.config/mcp-jira/secrets` для `file` и `~/Library/Keychains/scoped-mcp.keychain-db` для `keychain` (общая связка с другими MCP-серверами scoped-mcp); другой путь задаётся ключом `secrets_dir` или `keychain_path`. Ключа `token_path` больше нет: конфиг с ним не загружается (`config: malformed YAML`), переход — в разделе «Переход с env или token_path на keychain».
 
-Раздел `tools` включает инструменты: `create_issue` — создание задач, `attach_files` — вложения, `add_comment` — комментарии, `link_issues` — связи, `update_issue` — изменение полей из `update_fields`; все — для задач проектов из `projects`. Хотя бы один должен быть включён. **Конфиг без раздела `tools` после обновления mcp-jira не загружается** (`config: tools must enable at least one tool`): в старый конфиг добавить раздел `tools` руками — команда выше существующий конфиг не трогает: `tools: {create_issue: true, attach_files: true}`, если в конфиге уже есть раздел `attachments`, иначе `tools: {create_issue: true}` (`attach_files: true` без раздела `attachments` не загружается). Это возвращает только прежние инструменты; комментарии, связи и изменение полей — отдельное явное включение: дописать в `tools` `add_comment: true`; для связей — `link_issues: true` и раздел `issue_links`; для изменения — `update_issue: true` и `update_fields` у проекта.
+Раздел `tools` включает инструменты: `create_issue` — создание задач, `attach_files` — вложения, `add_comment` — комментарии, `update_comment` — правка своих комментариев, `link_issues` — связи, `update_issue` — изменение полей из `update_fields`; все — для задач проектов из `projects`. Хотя бы один должен быть включён. **Конфиг без раздела `tools` после обновления mcp-jira не загружается** (`config: tools must enable at least one tool`): в старый конфиг добавить раздел `tools` руками — команда выше существующий конфиг не трогает: `tools: {create_issue: true, attach_files: true}`, если в конфиге уже есть раздел `attachments`, иначе `tools: {create_issue: true}` (`attach_files: true` без раздела `attachments` не загружается). Это возвращает только прежние инструменты; комментарии, правка своих комментариев, связи и изменение полей — отдельное явное включение: дописать в `tools` `add_comment: true` и/или `update_comment: true`; для связей — `link_issues: true` и раздел `issue_links`; для изменения — `update_issue: true` и `update_fields` у проекта.
 
 `assign_to_self: true` назначает создаваемые задачи на владельца токена, то есть на вас. Без него Jira ставит исполнителя по умолчанию для проекта — в PROJ это другой человек. Если конфиг был создан раньше, команда выше его не тронет: строку добавить руками.
 
@@ -175,7 +175,7 @@ mcp-jira serve </dev/null && echo OK
   sleep 3; } | mcp-jira serve
 ```
 
-Приходят две строки JSON; во второй (`"id":2`) — инструменты `add_comment`, `attach_files`, `create_issue`, `link_issues` и `update_issue`; в описании `create_issue` перечислены `PROJ`, `Epic`, `История`, в описании `attach_files` — `PROJ`, каталог `out` и расширения, в описании `add_comment` — `PROJ`, в описании `link_issues` — фразы `blocks`, `is blocked by`, `relates to`, в описании `update_issue` — строка `- PROJ: epic_link (issue_key)`. `sleep` держит stdin открытым: на конце ввода MCP SDK закрывает соединение, и ответы на ещё не обработанные запросы теряются.
+Приходят две строки JSON; во второй (`"id":2`) — инструменты `add_comment`, `attach_files`, `create_issue`, `link_issues`, `update_comment` и `update_issue`; в описании `create_issue` перечислены `PROJ`, `Epic`, `История`, в описании `attach_files` — `PROJ`, каталог `out` и расширения, в описании `add_comment` и `update_comment` — `PROJ`, в описании `link_issues` — фразы `blocks`, `is blocked by`, `relates to`, в описании `update_issue` — строка `- PROJ: epic_link (issue_key)`. `sleep` держит stdin открытым: на конце ввода MCP SDK закрывает соединение, и ответы на ещё не обработанные запросы теряются.
 
 ## 6. Подключить к Claude Code
 
@@ -231,7 +231,7 @@ cd <путь к проекту> && claude
 1. **Инструмент работает.** Попросить: «создай в PROJ Epic "Проверка mcp-jira" с приоритетом Medium и epic name "Проверка"». В ответе — `key` и `url`; задача открывается по ссылке, исполнитель — вы. Так же проверить «История» с `epic_link` на созданный Epic. Лишние задачи закрыть в Jira руками.
 2. **Отказы.** Попросить создать задачу в другом проекте (например, `OTHER`) и задачу типа `Bug` в PROJ. Модель либо вызывает инструмент и получает ошибку, либо отказывается сама, увидев, что проекта или типа нет в списке инструмента, — оба исхода правильные. В Jira ничего не создано.
 3. **Вложения.** Положить в `~/agent-out` небольшой `.md` и попросить приложить его к задаче из пункта 1. В ответе — `attached` с `id`; файл виден во вложениях задачи. Затем приложить файл с кириллицей в имени (например, `~/agent-out/проверка-вложения.md`) и открыть задачу в Jira: имя вложения должно совпадать с именем файла, без `?` и «кракозябр». Затем попросить приложить файл не из `out` (например, `~/.zshrc`) — ошибка `outside the directories allowed by attachments.dirs`, в Jira ничего не приложено.
-4. **Комментарии.** Попросить: «добавь к задаче из пункта 1 комментарий "h3. Проверка\n*mcp-jira* работает"». В ответе — `id` и `url`; ссылка открывает задачу на этом комментарии, заголовок и жирный текст отрисованы. Затем попросить прокомментировать задачу другого проекта (например, `OTHER-1`) — ошибка `issue key must look like PROJ-123 and belong to an allowed project`, в Jira ничего не добавлено.
+4. **Комментарии.** Попросить: «добавь к задаче из пункта 1 комментарий "h3. Проверка\n*mcp-jira* работает"». В ответе — `id` и `url`; ссылка открывает задачу на этом комментарии, заголовок и жирный текст отрисованы. Затем попросить: «обнови комментарий `<id>` у задачи из пункта 1: "h3. Проверка\n*update_comment* работает"» — в Jira текст комментария заменён. Затем попросить изменить чужой комментарий (если есть в PROJ) — ошибка `comment belongs to another user, only your own comments can be updated`, комментарий не тронут. Затем попросить прокомментировать задачу другого проекта (например, `OTHER-1`) — ошибка `issue key must look like PROJ-123 and belong to an allowed project`, в Jira ничего не добавлено.
 5. **Связи.** Попросить: «сделай так, чтобы Epic из пункта 1 блокировал Историю из пункта 1». В ответе — `url` Epic'а; в Jira в блоке Issue Links у Epic'а видно `blocks <История>`, у Истории — `is blocked by <Epic>`. Если стороны перепутаны, значит, отображение сторон связи в сервере неверно — сообщить владельцу mcp-jira. Затем попросить связать Epic с задачей другого проекта (например, `OTHER-1`) — ошибка `issue key must look like PROJ-123 and belong to an allowed project`, в Jira ничего не связано. Лишние связи удалить в Jira руками.
 6. **Эпики.** Создать второй Epic (как в пункте 1) и попросить: «перенеси PROJ-… (История из пункта 1) в эпик PROJ-… (второй Epic)». В ответе — `key` и `url` Истории; в Jira у неё в поле Epic Link — второй Epic. Затем попросить: «убери PROJ-… из эпика» — модель передаёт `epic_link: null`, в Jira поле Epic Link пустое. Затем попросить перенести задачу в эпик другого проекта (например, `OTHER-1`) — ошибка `issue key must look like PROJ-123 and belong to an allowed project`, а изменить у задачи другое поле (например, приоритет) — модель откажется сама или получит ошибку `unexpected additional properties`; в Jira ничего не изменено.
 
@@ -239,7 +239,7 @@ cd <путь к проекту> && claude
 
 Обычным текстом: «создай Epic в PROJ про …», «заведи История в PROJ под эпиком PROJ-7630 …». Обязательные поля (у Epic — `priority` и `epic_name`, у «История» — `priority`) модель видит в описании инструмента; если их нет в просьбе, она переспросит или получит ошибку `required field is empty`.
 
-Сервер только создаёт задачи, прикладывает к ним файлы, добавляет комментарии, связывает задачи отношениями из конфига и меняет поля из `update_fields`: прочитать задачу, изменить у неё поля вне `update_fields`, изменить или удалить связь или комментарий он не может — для чтения есть MCP `jira-readonly`. Сервер не повторяет запрос сам: если ответ говорит, что задача могла быть создана, сначала найти её в Jira.
+Сервер только создаёт задачи, прикладывает к ним файлы, добавляет и правит свои комментарии, связывает задачи отношениями из конфига и меняет поля из `update_fields`: прочитать задачу, изменить у неё поля вне `update_fields`, изменить чужой комментарий, удалить комментарий или изменить/удалить связь он не может — для чтения есть MCP `jira-readonly`. Сервер не повторяет запрос сам: если ответ говорит, что задача могла быть создана, сначала найти её в Jira.
 
 ## 9. Как просить Claude приложить файл
 
@@ -249,11 +249,13 @@ cd <путь к проекту> && claude
 
 Ограничение: сервер проверяет ключ задачи, а не её текущий проект. Задача, перенесённая из PROJ в другой проект, доступна по старому ключу PROJ, и Jira приложит файл к ней.
 
-## 10. Как просить Claude добавить комментарий
+## 10. Как просить Claude добавить или изменить комментарий
 
 Обычным текстом, с ключом задачи: «добавь к PROJ-7790 комментарий: …», «отпишись в PROJ-7630, что прогрев выкачен». Задача — любая задача PROJ, в том числе чужая. Текст — в Jira wiki markup (`h3. Заголовок`, `*жирный*`, `{code}…{code}`, `[текст|url]`), а не в Markdown; модель видит это в описании инструмента. Комментарий виден всем, кто видит задачу: ограничить видимость нельзя.
 
-Jira не отсеивает повторы: повторная просьба даст второй такой же комментарий. Если ответ говорит, что комментарий мог быть добавлен, сначала открыть задачу.
+Jira не отсеивает повторы при добавлении: повторная просьба даст второй такой же комментарий. Если ответ говорит, что комментарий мог быть добавлен, сначала открыть задачу.
+
+Правка своего комментария — с ключом задачи и ID комментария (из ответа `add_comment` или ссылки `?focusedCommentId=<ID>` в Jira): «обнови комментарий 10100 в PROJ-7790: …». Править можно только комментарии владельца токена: чужие отклоняются до отправки `PUT`. Правка идемпотентна: если ответ говорит, что Jira не подтвердила обновление или не удалось проверить автора, просьбу можно просто повторить.
 
 ## 11. Как просить Claude связать задачи
 
@@ -350,7 +352,7 @@ security unlock-keychain ~/Library/Keychains/scoped-mcp.keychain-db
 | `scoped-jira` в `/mcp` — failed | `mcp-jira serve </dev/null` в терминале покажет ошибку конфига или токена. |
 | `read config: open …: no such file or directory` | Конфига нет: шаг 2, или путь в `--config` неверен. |
 | `config: malformed YAML` / `config: …` с описанием правила | Ошибка в конфиге: правила валидации — в README; сверить с шагом 2. Частые случаи: `base_url` с `user@` в адресе, оставшийся ключ `token_path` (раздел «Переход с env или token_path на keychain»), поле `assignee` в `fields` (исполнителя ставит `assign_to_self`), поле с ключом `issue_key` в `fields` (`config: field key is reserved`: это параметр `update_issue`), ключ в `update_fields`, которого нет в `fields` (кроме встроенного `summary`). |
-| `config: tools must enable at least one tool` | В конфиге нет раздела `tools` (конфиг создан до его появления) или все флаги выключены: добавить `tools: {create_issue: true, attach_files: true}`, если в конфиге есть раздел `attachments`, иначе `tools: {create_issue: true}` — прежние инструменты; комментарии и связи включаются отдельно, `add_comment: true` и `link_issues: true` с разделом `issue_links`, изменение полей — `update_issue: true` и `update_fields` у проекта (шаг 2). |
+| `config: tools must enable at least one tool` | В конфиге нет раздела `tools` (конфиг создан до его появления) или все флаги выключены: добавить `tools: {create_issue: true, attach_files: true}`, если в конфиге есть раздел `attachments`, иначе `tools: {create_issue: true}` — прежние инструменты; комментарии, правка своих комментариев, связи и изменение полей включаются отдельно: `add_comment: true`, `update_comment: true`, `link_issues: true` с разделом `issue_links`, `update_issue: true` и `update_fields` у проекта (шаг 2). |
 | `config: tools.attach_files and the attachments section must be set together` | Есть `attach_files: true`, но нет раздела `attachments`, или наоборот: добавить недостающее или убрать оба (шаг 2). |
 | `config: tools.link_issues and a non-empty issue_links section must be set together` | Есть `link_issues: true`, но раздел `issue_links` пуст или отсутствует, или наоборот: добавить недостающее или убрать оба (шаг 2). |
 | `config: issue_links relation must be non-empty, without surrounding spaces and unique` | Фраза `relation` пустая, с пробелами по краям или повторяется: поправить `issue_links` (шаг 2). |
@@ -417,6 +419,10 @@ security unlock-keychain ~/Library/Keychains/scoped-mcp.keychain-db
 | `the comment was sent but Jira did not confirm it; the comment may have been added, check the issue before retrying` | Ответ не получен (сеть, таймаут 30 с), `5xx` или неожиданный ответ: комментарий мог быть добавлен. Открыть задачу в Jira, повторять, только если комментария нет. |
 | `jira: 404 Not Found…` при комментарии | Задачи нет или у вас нет прав на неё. |
 | `jira: 400 Bad Request…` при комментарии | Jira не приняла текст комментария; сообщение Jira — после статуса. |
+| `comment_id must be a positive integer` | `comment_id` в `update_comment` не является положительным целым числом без ведущих нулей (например, передан ключ задачи или пустая строка). |
+| `comment belongs to another user, only your own comments can be updated` | Попытка изменить чужой комментарий: `update_comment` разрешает править только комментарии владельца токена. |
+| `could not verify the comment author; the comment was not updated, it is safe to retry` | Не удалось проверить автора комментария (`GET /myself` или `GET …/comment/<ID>` вернул сеть/`5xx`/неожиданный ответ); комментарий не менялся, можно повторить. |
+| `the comment update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry` | Ответ на `PUT …/comment/<ID>` не получен или `5xx`: обновление идемпотентно, можно просто повторить. |
 | `relation is not allowed by the config` | `relation` нет среди `issue_links[].relation` (сравнение точное, с учётом регистра): выбрать фразу из списка инструмента или дописать её в `issue_links` (шаг 2). |
 | `issue_key and target_key must be different issues` | Задачу попросили связать саму с собой: указать две разные задачи. |
 | `the link was sent but Jira did not confirm it; the link may have been created, check the issue before retrying` | Ответ не получен (сеть, таймаут 30 с), `5xx` или неожиданный ответ: связь могла быть создана. Открыть задачу в Jira, повторять, только если связи нет. |
@@ -425,5 +431,5 @@ security unlock-keychain ~/Library/Keychains/scoped-mcp.keychain-db
 | `the update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry` | Ответ не получен (сеть, таймаут 30 с), `5xx` или неожиданный ответ: изменение могло примениться или нет. Повторить просьбу: повтор безопасен. |
 | `jira: 404 Not Found…` при изменении | Задачи нет или у вас нет прав на неё. |
 | `jira: 400 Bad Request…` при изменении | Jira отклонила значение поля (например, эпик) или поле недоступно для редактирования; сообщение Jira — после статуса. |
-| `add_comment`, `attach_files`, `create_issue`, `link_issues` или `update_issue` нет в списке инструментов | Инструмент не включён в `tools` (шаг 2), или сервер не переподключён после правки конфига. |
-| `guard: forbidden: …` | Запрос не прошёл guard и не отправлялся. При работе через `create_issue`, `attach_files`, `add_comment`, `link_issues` и `update_issue` этого быть не должно — ошибка в сервере. |
+| `add_comment`, `attach_files`, `create_issue`, `link_issues`, `update_comment` или `update_issue` нет в списке инструментов | Инструмент не включён в `tools` (шаг 2), или сервер не переподключён после правки конфига. |
+| `guard: forbidden: …` | Запрос не прошёл guard и не отправлялся. При работе через `create_issue`, `attach_files`, `add_comment`, `update_comment`, `link_issues` и `update_issue` этого быть не должно — ошибка в сервере. |

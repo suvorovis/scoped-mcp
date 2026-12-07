@@ -138,11 +138,12 @@ func TestCreateIssue(t *testing.T) {
 
 func mockClients(ctrl *gomock.Controller) tools.Clients {
 	return tools.Clients{
-		Creator:   mocks.NewMockCreator(ctrl),
-		Attacher:  mocks.NewMockAttacher(ctrl),
-		Commenter: mocks.NewMockCommenter(ctrl),
-		Linker:    mocks.NewMockLinker(ctrl),
-		Updater:   mocks.NewMockUpdater(ctrl),
+		Creator:        mocks.NewMockCreator(ctrl),
+		Attacher:       mocks.NewMockAttacher(ctrl),
+		Commenter:      mocks.NewMockCommenter(ctrl),
+		CommentUpdater: mocks.NewMockCommentUpdater(ctrl),
+		Linker:         mocks.NewMockLinker(ctrl),
+		Updater:        mocks.NewMockUpdater(ctrl),
 	}
 }
 
@@ -188,6 +189,18 @@ func withAttachFiles() config.Config {
 func withAddComment() config.Config {
 	cfg := toolConfig
 	cfg.Tools.AddComment = true
+	return cfg
+}
+
+func withUpdateComment() config.Config {
+	cfg := toolConfig
+	cfg.Tools.UpdateComment = true
+	return cfg
+}
+
+func withOnlyUpdateCommentEnabled() config.Config {
+	cfg := withUpdateComment()
+	cfg.Tools.CreateIssue = false
 	return cfg
 }
 
@@ -254,6 +267,7 @@ func withAllTools() config.Config {
 	cfg.Tools.AttachFiles = true
 	cfg.Attachments = allowedAttachments()
 	cfg.Tools.AddComment = true
+	cfg.Tools.UpdateComment = true
 	cfg.Tools.LinkIssues = true
 	cfg.IssueLinks = allowedIssueLinks
 	return cfg
@@ -274,6 +288,11 @@ func TestRegisterListsToolsWithConfigSchemas(t *testing.T) {
 		Name:        tools.AddCommentToolName,
 		Description: tools.AddCommentDescription(withAddComment()),
 		InputSchema: tools.AddCommentInputSchema(),
+	}
+	updateCommentTool := &mcp.Tool{
+		Name:        tools.UpdateCommentToolName,
+		Description: tools.UpdateCommentDescription(withUpdateComment()),
+		InputSchema: tools.UpdateCommentInputSchema(),
 	}
 	linkIssuesTool := &mcp.Tool{
 		Name:        tools.LinkIssuesToolName,
@@ -296,11 +315,13 @@ func TestRegisterListsToolsWithConfigSchemas(t *testing.T) {
 		{name: "раздел attachments без tools.attach_files — только create_issue", cfg: withAttachFilesDisabled(), wantTools: []*mcp.Tool{createIssueTool}},
 		{name: "включены create_issue и add_comment", cfg: withAddComment(), wantTools: []*mcp.Tool{addCommentTool, createIssueTool}},
 		{name: "включён только add_comment", cfg: withOnlyAddCommentEnabled(), wantTools: []*mcp.Tool{addCommentTool}},
+		{name: "включены create_issue и update_comment", cfg: withUpdateComment(), wantTools: []*mcp.Tool{createIssueTool, updateCommentTool}},
+		{name: "включён только update_comment", cfg: withOnlyUpdateCommentEnabled(), wantTools: []*mcp.Tool{updateCommentTool}},
 		{name: "включены create_issue и link_issues", cfg: withLinkIssues(), wantTools: []*mcp.Tool{createIssueTool, linkIssuesTool}},
 		{name: "включён только link_issues", cfg: withOnlyLinkIssuesEnabled(), wantTools: []*mcp.Tool{linkIssuesTool}},
 		{name: "включены create_issue и update_issue", cfg: withUpdateIssue(), wantTools: []*mcp.Tool{createIssueTool, updateIssueTool}},
 		{name: "включён только update_issue", cfg: withOnlyUpdateIssueEnabled(), wantTools: []*mcp.Tool{updateIssueTool}},
-		{name: "включены все пять инструментов", cfg: withAllTools(), wantTools: []*mcp.Tool{addCommentTool, attachFilesTool, createIssueTool, linkIssuesTool, updateIssueTool}},
+		{name: "включены все шесть инструментов", cfg: withAllTools(), wantTools: []*mcp.Tool{addCommentTool, attachFilesTool, createIssueTool, linkIssuesTool, updateCommentTool, updateIssueTool}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

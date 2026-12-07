@@ -21,6 +21,7 @@ var (
 	ErrFieldRequired       = errors.New("tools: required field is empty")
 	ErrFieldValue          = errors.New("tools: field value has wrong shape for its kind")
 	ErrIssueKeyInvalid     = errors.New("tools: issue key must look like PROJ-123 and belong to an allowed project")
+	ErrCommentIDInvalid    = errors.New("tools: comment_id must be a positive integer")
 	ErrDateInvalid         = errors.New("tools: date must be YYYY-MM-DD")
 	ErrRelationNotAllowed  = errors.New("tools: relation is not allowed by the config")
 	ErrLinkToItself        = errors.New("tools: issue_key and target_key must be different issues")
@@ -35,32 +36,35 @@ type CreateIssueOutput struct {
 }
 
 type Toolset struct {
-	creator    jira.Creator
-	attacher   jira.Attacher
-	commenter  jira.Commenter
-	linker     jira.Linker
-	updater    jira.Updater
-	cfg        config.Config
-	configPath string
+	creator        jira.Creator
+	attacher       jira.Attacher
+	commenter      jira.Commenter
+	commentUpdater jira.CommentUpdater
+	linker         jira.Linker
+	updater        jira.Updater
+	cfg            config.Config
+	configPath     string
 }
 
 type Clients struct {
-	Creator   jira.Creator
-	Attacher  jira.Attacher
-	Commenter jira.Commenter
-	Linker    jira.Linker
-	Updater   jira.Updater
+	Creator        jira.Creator
+	Attacher       jira.Attacher
+	Commenter      jira.Commenter
+	CommentUpdater jira.CommentUpdater
+	Linker         jira.Linker
+	Updater        jira.Updater
 }
 
 func New(clients Clients, cfg config.Config, configPath string) *Toolset {
 	return &Toolset{
-		creator:    clients.Creator,
-		attacher:   clients.Attacher,
-		commenter:  clients.Commenter,
-		linker:     clients.Linker,
-		updater:    clients.Updater,
-		cfg:        cfg,
-		configPath: configPath,
+		creator:        clients.Creator,
+		attacher:       clients.Attacher,
+		commenter:      clients.Commenter,
+		commentUpdater: clients.CommentUpdater,
+		linker:         clients.Linker,
+		updater:        clients.Updater,
+		cfg:            cfg,
+		configPath:     configPath,
 	}
 }
 
@@ -73,6 +77,9 @@ func (t *Toolset) Register(server *mcp.Server) {
 	}
 	if t.cfg.Tools.AddComment {
 		t.registerAddComment(server)
+	}
+	if t.cfg.Tools.UpdateComment {
+		t.registerUpdateComment(server)
 	}
 	if t.cfg.Tools.LinkIssues {
 		t.registerLinkIssues(server)

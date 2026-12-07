@@ -52,6 +52,12 @@ func withAddComment() func(cfg *Config) {
 	}
 }
 
+func withUpdateComment() func(cfg *Config) {
+	return func(cfg *Config) {
+		cfg.Tools.UpdateComment = true
+	}
+}
+
 func issueLinks() []IssueLink {
 	return []IssueLink{
 		{Relation: "blocks", Type: "Blocks", Direction: LinkOutward},
@@ -93,6 +99,10 @@ func withAttachFilesOnly(mutate func(cfg *Config)) func(cfg *Config) {
 
 func withAddCommentOnly(mutate func(cfg *Config)) func(cfg *Config) {
 	return withOnlyTool(withAddComment(), mutate)
+}
+
+func withUpdateCommentOnly(mutate func(cfg *Config)) func(cfg *Config) {
+	return withOnlyTool(withUpdateComment(), mutate)
 }
 
 func withLinkIssuesOnly(mutate func(cfg *Config)) func(cfg *Config) {
@@ -230,6 +240,18 @@ func TestValidate(t *testing.T) {
 			cfg.Projects = []Project{{Key: "PROJ", IssueTypes: []IssueType{{Name: "Task", ID: "3"}}}}
 		}), wantErr: ErrCreateIssueSettings},
 		{name: "только add_comment и раздел attachments", mutate: withAddCommentOnly(func(cfg *Config) {
+			cfg.Attachments = &Attachments{Dirs: []string{"/home/bot/out"}, Extensions: []string{".md"}, MaxBytes: 1024}
+		}), wantErr: ErrAttachmentsSection},
+		{name: "update_comment вместе с create_issue", mutate: withUpdateComment()},
+		{name: "только update_comment, проекты из одного key", mutate: withUpdateCommentOnly(func(*Config) {})},
+		{name: "только update_comment, projects пуст", mutate: withUpdateCommentOnly(func(cfg *Config) { cfg.Projects = nil }), wantErr: ErrNoProjects},
+		{name: "только update_comment, issue_types у проекта", mutate: withUpdateCommentOnly(func(cfg *Config) {
+			cfg.Projects = []Project{{Key: "PROJ", IssueTypes: []IssueType{{Name: "Task", ID: "3"}}}}
+		}), wantErr: ErrCreateIssueSettings},
+		{name: "только update_comment, непустые fields", mutate: withUpdateCommentOnly(func(cfg *Config) {
+			cfg.Fields = map[string]Field{"labels": {Jira: "labels", Kind: KindLabels}}
+		}), wantErr: ErrFieldsSettings},
+		{name: "только update_comment и раздел attachments", mutate: withUpdateCommentOnly(func(cfg *Config) {
 			cfg.Attachments = &Attachments{Dirs: []string{"/home/bot/out"}, Extensions: []string{".md"}, MaxBytes: 1024}
 		}), wantErr: ErrAttachmentsSection},
 		{name: "link_issues вместе с create_issue", mutate: withLinkIssues(func(*[]IssueLink) {})},
@@ -425,6 +447,22 @@ projects: [{key: PROJ}, {key: OTHER}]
 				SecretsDir:   DefaultSecretsDir,
 				KeychainPath: DefaultKeychainPath,
 				Tools:        Tools{AddComment: true},
+				Projects:     []Project{{Key: "PROJ"}, {Key: "OTHER"}},
+			},
+		},
+		{
+			name: "только update_comment: проекты из одного key",
+			yaml: `
+base_url: https://jira.example.com
+tools: {update_comment: true}
+projects: [{key: PROJ}, {key: OTHER}]
+`,
+			want: Config{
+				BaseURL:      "https://jira.example.com",
+				SecretsMode:  SecretsModeEnv,
+				SecretsDir:   DefaultSecretsDir,
+				KeychainPath: DefaultKeychainPath,
+				Tools:        Tools{UpdateComment: true},
 				Projects:     []Project{{Key: "PROJ"}, {Key: "OTHER"}},
 			},
 		},
@@ -983,6 +1021,32 @@ func TestIsValidDateAndExpr(t *testing.T) {
 		t.Run(tt.raw, func(t *testing.T) {
 			require.Equal(t, tt.wantMatch, pattern.MatchString(tt.raw))
 			require.Equal(t, tt.wantValid, IsValidDate(tt.raw))
+		})
+	}
+}
+
+func TestIsValidCommentIDAndExpr(t *testing.T) {
+	pattern := regexp.MustCompile(CommentIDExpr)
+	tests := []struct {
+		raw  string
+		want bool
+	}{
+		{raw: "1", want: true},
+		{raw: "10100", want: true},
+		{raw: "999999999999", want: true},
+		{raw: "0"},
+		{raw: "01"},
+		{raw: "-1"},
+		{raw: "10100/edit"},
+		{raw: "abc"},
+		{raw: "10 100"},
+		{raw: " 10100"},
+		{raw: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.raw, func(t *testing.T) {
+			require.Equal(t, tt.want, pattern.MatchString(tt.raw))
+			require.Equal(t, tt.want, IsValidCommentID(tt.raw))
 		})
 	}
 }

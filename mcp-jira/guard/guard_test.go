@@ -298,6 +298,7 @@ func withAddCommentAndBasePathJira() config.Config {
 func withAllTools() config.Config {
 	cfg := withAttachFiles()
 	cfg.Tools.AddComment = true
+	cfg.Tools.UpdateComment = true
 	cfg.Tools.LinkIssues = true
 	cfg.IssueLinks = withLinkIssues().IssueLinks
 	cfg.Tools.UpdateIssue = true
@@ -418,6 +419,282 @@ func TestRoundTripCommentBody(t *testing.T) {
 			require.NoError(t, err)
 
 			response, err := guardTransport.RoundTrip(jsonRequest(t, http.MethodPost, commentAPIURL, tt.body))
+
+			requireOutcome(t, tt.wantAllowed, response, err)
+		})
+	}
+}
+
+const (
+	commentItemURL       = commentAPIURL + "/10100"
+	ownCommentAuthorBody = `{"id":"10100","author":{"name":"token.owner"},"body":"old"}`
+)
+
+func withUpdateComment() config.Config {
+	cfg := allowedConfig
+	cfg.Tools.UpdateComment = true
+	return cfg
+}
+
+func withOnlyUpdateCommentEnabled() config.Config {
+	cfg := withoutAssignToSelf()
+	cfg.Tools.CreateIssue = false
+	cfg.Tools.UpdateComment = true
+	return cfg
+}
+
+func withUpdateCommentAndBasePathJira() config.Config {
+	cfg := withUpdateComment()
+	cfg.BaseURL = withBasePathJira().BaseURL
+	return cfg
+}
+
+func TestRoundTripCommentLookupTarget(t *testing.T) {
+	tests := []struct {
+		name        string
+		cfg         config.Config
+		method      string
+		url         string
+		host        string
+		body        io.Reader
+		wantAllowed bool
+	}{
+		{name: "GET комментария задачи проекта из конфига", cfg: withUpdateComment(), method: http.MethodGet, url: commentItemURL, wantAllowed: true},
+		{name: "задача второго проекта из конфига", cfg: withUpdateComment(), method: http.MethodGet, url: issueURL + "/OTHER-1/comment/1", wantAllowed: true},
+		{name: "задача проекта без типов", cfg: withUpdateComment(), method: http.MethodGet, url: issueURL + "/SUPPORT-1/comment/999", wantAllowed: true},
+		{name: "base_url с путём", cfg: withUpdateCommentAndBasePathJira(), method: http.MethodGet, url: "https://jira.example.com/jira/rest/api/2/issue/PROJ-7790/comment/10100", wantAllowed: true},
+		{name: "заголовок Host совпадает с base_url", cfg: withUpdateComment(), method: http.MethodGet, url: commentItemURL, host: "jira.example.com", wantAllowed: true},
+		{name: "включён только update_comment", cfg: withOnlyUpdateCommentEnabled(), method: http.MethodGet, url: commentItemURL, wantAllowed: true},
+		{name: "GET с http.NoBody", cfg: withUpdateComment(), method: http.MethodGet, url: commentItemURL, body: http.NoBody, wantAllowed: true},
+
+		{name: "tools.update_comment выключен при включённом add_comment", cfg: withAddComment(), method: http.MethodGet, url: commentItemURL},
+		{name: "GET с телом", cfg: withUpdateComment(), method: http.MethodGet, url: commentItemURL, body: strings.NewReader(`{}`)},
+		{name: "задача проекта не из конфига", cfg: withUpdateComment(), method: http.MethodGet, url: issueURL + "/SECRET-1/comment/10100"},
+		{name: "ключ строчными", cfg: withUpdateComment(), method: http.MethodGet, url: issueURL + "/proj-1/comment/10100"},
+		{name: "ключ с нулевым номером", cfg: withUpdateComment(), method: http.MethodGet, url: issueURL + "/PROJ-0/comment/10100"},
+		{name: "числовой ID задачи", cfg: withUpdateComment(), method: http.MethodGet, url: issueURL + "/10001/comment/10100"},
+		{name: "список комментариев без ID", cfg: withUpdateComment(), method: http.MethodGet, url: commentAPIURL},
+		{name: "пустой ID комментария", cfg: withUpdateComment(), method: http.MethodGet, url: commentAPIURL + "/"},
+		{name: "нулевой ID комментария", cfg: withUpdateComment(), method: http.MethodGet, url: commentAPIURL + "/0"},
+		{name: "ID комментария с ведущим нулём", cfg: withUpdateComment(), method: http.MethodGet, url: commentAPIURL + "/01"},
+		{name: "нечисловой ID комментария", cfg: withUpdateComment(), method: http.MethodGet, url: commentAPIURL + "/abc"},
+		{name: "завершающий слэш после ID", cfg: withUpdateComment(), method: http.MethodGet, url: commentItemURL + "/"},
+		{name: "подресурс после ID", cfg: withUpdateComment(), method: http.MethodGet, url: commentItemURL + "/properties"},
+		{name: "метод DELETE комментария", cfg: withUpdateComment(), method: http.MethodDelete, url: commentItemURL},
+		{name: "метод POST комментария с ID", cfg: withUpdateComment(), method: http.MethodPost, url: commentItemURL},
+		{name: "метод PATCH комментария", cfg: withUpdateComment(), method: http.MethodPatch, url: commentItemURL},
+		{name: "путь в процентной кодировке", cfg: withUpdateComment(), method: http.MethodGet, url: commentAPIURL + "/10%3100"},
+		{name: "путь без префикса base_url", cfg: withUpdateCommentAndBasePathJira(), method: http.MethodGet, url: commentItemURL},
+		{name: "другой хост", cfg: withUpdateComment(), method: http.MethodGet, url: "https://evil.example.com/rest/api/2/issue/PROJ-7790/comment/10100"},
+		{name: "заголовок Host другого хоста", cfg: withUpdateComment(), method: http.MethodGet, url: commentItemURL, host: "evil.example.com"},
+		{name: "схема http", cfg: withUpdateComment(), method: http.MethodGet, url: "http://jira.example.com/rest/api/2/issue/PROJ-7790/comment/10100"},
+		{name: "непустой query", cfg: withUpdateComment(), method: http.MethodGet, url: commentItemURL + "?expand=renderedBody"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			nextTransport := mocks.NewMockRoundTripper(ctrl)
+			if tt.wantAllowed {
+				expectForwardedGet(t, nextTransport, tt.url, http.StatusOK, lookupResponseBody(ctrl, ownCommentAuthorBody, nil))
+			}
+			guardTransport, err := guard.New(tt.cfg, nextTransport)
+			require.NoError(t, err)
+			request, err := http.NewRequestWithContext(t.Context(), tt.method, tt.url, tt.body)
+			require.NoError(t, err)
+			if tt.host != "" {
+				request.Host = tt.host
+			}
+
+			response, err := guardTransport.RoundTrip(request)
+
+			if !tt.wantAllowed {
+				requireForbidden(t, response, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, response.StatusCode)
+			require.JSONEq(t, ownCommentAuthorBody, readAll(t, response.Body))
+			require.NoError(t, response.Body.Close())
+		})
+	}
+}
+
+func TestRoundTripUpdateCommentAfterAuthorLookup(t *testing.T) {
+	errBodyRead := errors.New("connection reset while reading comment")
+	oversizedCommentResponse := `{"id":"10100","author":{"name":"token.owner"},"body":"` + strings.Repeat("x", guard.MaxBodyBytes) + `"}`
+	oversizedUpdateBody := `{"body":"` + strings.Repeat("x", guard.MaxBodyBytes) + `"}`
+	tests := []struct {
+		name           string
+		cfg            func() config.Config
+		skipOwner      bool
+		skipComment    bool
+		commentStatus  int
+		commentResp    string
+		commentReadErr error
+		wantLookupErr  error
+		putURL         string
+		putBody        string
+		wantAllowed    bool
+	}{
+		{
+			name:          "свой комментарий → PUT пропускается",
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: commentItemURL, putBody: commentBody,
+			wantAllowed: true,
+		},
+		{
+			name:          "base_url с путём → GET и PUT с префиксом пропускаются",
+			cfg:           withUpdateCommentAndBasePathJira,
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: "https://jira.example.com/jira/rest/api/2/issue/PROJ-7790/comment/10100", putBody: commentBody,
+			wantAllowed: true,
+		},
+		{
+			name:          "включён только update_comment",
+			cfg:           withOnlyUpdateCommentEnabled,
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: commentItemURL, putBody: commentBody,
+			wantAllowed: true,
+		},
+
+		{
+			name:          "PUT до запроса владельца токена отклонён",
+			skipOwner:     true,
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: commentItemURL, putBody: commentBody,
+		},
+		{
+			name:        "PUT до запроса автора комментария отклонён",
+			skipComment: true,
+			putURL:      commentItemURL, putBody: commentBody,
+		},
+		{
+			name:          "чужой комментарий → PUT отклонён",
+			commentStatus: http.StatusOK, commentResp: `{"id":"10100","author":{"name":"someone.else"}}`,
+			putURL: commentItemURL, putBody: commentBody,
+		},
+		{
+			name:          "проверен один ID, PUT на другой ID той же задачи отклонён",
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: commentAPIURL + "/10101", putBody: commentBody,
+		},
+		{
+			name:          "проверен ID одной задачи, PUT на тот же ID другой задачи отклонён",
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: issueURL + "/OTHER-1/comment/10100", putBody: commentBody,
+		},
+		{
+			name:          "GET комментария вернул 404 → автор не запомнен, PUT отклонён",
+			commentStatus: http.StatusNotFound, commentResp: `{"errorMessages":["Comment not found"]}`,
+			putURL: commentItemURL, putBody: commentBody,
+		},
+		{
+			name:          "GET комментария вернул 500 → автор не запомнен, PUT отклонён",
+			commentStatus: http.StatusInternalServerError, commentResp: ownCommentAuthorBody,
+			putURL: commentItemURL, putBody: commentBody,
+		},
+		{
+			name:          "ответ комментария без author.name → PUT отклонён",
+			commentStatus: http.StatusOK, commentResp: `{"id":"10100","author":{}}`,
+			putURL: commentItemURL, putBody: commentBody,
+		},
+		{
+			name:          "ответ комментария не JSON → PUT отклонён",
+			commentStatus: http.StatusOK, commentResp: `<html>login</html>`,
+			putURL: commentItemURL, putBody: commentBody,
+		},
+		{
+			name:          "ответ комментария больше 1 MiB → ErrCommentAuthorResponse, PUT отклонён",
+			commentStatus: http.StatusOK, commentResp: oversizedCommentResponse,
+			wantLookupErr: guard.ErrCommentAuthorResponse,
+			putURL:        commentItemURL, putBody: commentBody,
+		},
+		{
+			name:          "ответ комментария не читается → ErrCommentAuthorResponse, PUT отклонён",
+			commentStatus: http.StatusOK, commentReadErr: errBodyRead,
+			wantLookupErr: guard.ErrCommentAuthorResponse,
+			putURL:        commentItemURL, putBody: commentBody,
+		},
+		{
+			name:        "tools.update_comment выключен → PUT отклонён даже при известном владельце",
+			cfg:         withAddComment,
+			skipComment: true,
+			putURL:      commentItemURL, putBody: commentBody,
+		},
+		{
+			name:          "PUT с visibility рядом с body отклонён",
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: commentItemURL, putBody: `{"body":"x","visibility":{"type":"role","value":"Administrators"}}`,
+		},
+		{
+			name:          "PUT с properties рядом с body отклонён",
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: commentItemURL, putBody: `{"body":"x","properties":[{"key":"k","value":{}}]}`,
+		},
+		{
+			name:          "PUT с пустым body отклонён",
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: commentItemURL, putBody: `{"body":""}`,
+		},
+		{
+			name:          "PUT с пробельным body отклонён",
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: commentItemURL, putBody: `{"body":" \n\t "}`,
+		},
+		{
+			name:          "PUT без тела отклонён",
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: commentItemURL, putBody: "",
+		},
+		{
+			name:          "PUT с телом больше MaxBodyBytes отклонён",
+			commentStatus: http.StatusOK, commentResp: ownCommentAuthorBody,
+			putURL: commentItemURL, putBody: oversizedUpdateBody,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			nextTransport := mocks.NewMockRoundTripper(ctrl)
+			cfg := withUpdateComment()
+			if tt.cfg != nil {
+				cfg = tt.cfg()
+			}
+			basePrefix := cfg.BaseURL + "/rest/api/2"
+			guardTransport, err := guard.New(cfg, nextTransport)
+			require.NoError(t, err)
+
+			if !tt.skipOwner {
+				ownerURL := basePrefix + "/myself"
+				expectForwardedGet(t, nextTransport, ownerURL, http.StatusOK, lookupResponseBody(ctrl, tokenOwnerBody, nil))
+				ownerReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ownerURL, nil)
+				require.NoError(t, err)
+				ownerResp, err := guardTransport.RoundTrip(ownerReq)
+				require.NoError(t, err)
+				require.NoError(t, ownerResp.Body.Close())
+			}
+
+			if !tt.skipComment {
+				lookupURL := basePrefix + "/issue/PROJ-7790/comment/10100"
+				expectForwardedGet(t, nextTransport, lookupURL, tt.commentStatus, lookupResponseBody(ctrl, tt.commentResp, tt.commentReadErr))
+				commentReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, lookupURL, nil)
+				require.NoError(t, err)
+				commentResp, err := guardTransport.RoundTrip(commentReq)
+				if tt.wantLookupErr != nil {
+					require.ErrorIs(t, err, tt.wantLookupErr)
+					require.Nil(t, commentResp)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, tt.commentStatus, commentResp.StatusCode)
+					require.Equal(t, tt.commentResp, readAll(t, commentResp.Body))
+					require.NoError(t, commentResp.Body.Close())
+				}
+			}
+
+			if tt.wantAllowed {
+				expectForwarded(t, nextTransport, tt.putURL, tt.putBody)
+			}
+			response, err := guardTransport.RoundTrip(jsonRequest(t, http.MethodPut, tt.putURL, tt.putBody))
 
 			requireOutcome(t, tt.wantAllowed, response, err)
 		})
@@ -885,6 +1162,7 @@ func TestRoundTripTokenOwnerLookupTarget(t *testing.T) {
 		{name: "GET владельца токена с http.NoBody", cfg: allowedConfig, method: http.MethodGet, url: tokenOwnerURL, body: http.NoBody, wantAllowed: true},
 		{name: "base_url с путём", cfg: withBasePathJira(), method: http.MethodGet, url: "https://jira.example.com/jira/rest/api/2/myself", wantAllowed: true},
 		{name: "заголовок Host совпадает с base_url", cfg: allowedConfig, method: http.MethodGet, url: tokenOwnerURL, host: "jira.example.com", wantAllowed: true},
+		{name: "GET владельца токена при включённом только update_comment", cfg: withOnlyUpdateCommentEnabled(), method: http.MethodGet, url: tokenOwnerURL, wantAllowed: true},
 
 		{name: "ни у одного проекта нет assign_to_self", cfg: withoutAssignToSelf(), method: http.MethodGet, url: tokenOwnerURL},
 		{name: "assign_to_self есть, tools.create_issue выключен", cfg: withCreateIssueDisabled(), method: http.MethodGet, url: tokenOwnerURL},
@@ -906,7 +1184,7 @@ func TestRoundTripTokenOwnerLookupTarget(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			nextTransport := mocks.NewMockRoundTripper(ctrl)
 			if tt.wantAllowed {
-				expectTokenOwnerLookup(t, nextTransport, tt.url, http.StatusOK, lookupResponseBody(ctrl, tokenOwnerBody, nil))
+				expectForwardedGet(t, nextTransport, tt.url, http.StatusOK, lookupResponseBody(ctrl, tokenOwnerBody, nil))
 			}
 			guardTransport, err := guard.New(tt.cfg, nextTransport)
 			require.NoError(t, err)
@@ -1032,7 +1310,7 @@ func TestRoundTripAssigneeAfterTokenOwnerLookup(t *testing.T) {
 			nextTransport := mocks.NewMockRoundTripper(ctrl)
 			guardTransport, err := guard.New(allowedConfig, nextTransport)
 			require.NoError(t, err)
-			expectTokenOwnerLookup(t, nextTransport, tokenOwnerURL, tt.lookupStatus, lookupResponseBody(ctrl, tt.lookupBody, tt.lookupReadErr))
+			expectForwardedGet(t, nextTransport, tokenOwnerURL, tt.lookupStatus, lookupResponseBody(ctrl, tt.lookupBody, tt.lookupReadErr))
 			lookupRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tokenOwnerURL, nil)
 			require.NoError(t, err)
 
@@ -1120,6 +1398,7 @@ func TestRoundTripClosesRequestBody(t *testing.T) {
 		{name: "вложение отклонено по телу", method: http.MethodPost, url: attachURL, header: attachmentHeader(), body: `{"fields":{}}`},
 		{name: "пропущенный комментарий", method: http.MethodPost, url: commentAPIURL, header: jsonHeader(), body: commentBody, wantAllowed: true},
 		{name: "комментарий отклонён по телу", method: http.MethodPost, url: commentAPIURL, header: jsonHeader(), body: `{"body":"x","visibility":{}}`},
+		{name: "правка комментария отклонена до проверки автора", method: http.MethodPut, url: commentItemURL, header: jsonHeader(), body: commentBody},
 		{name: "пропущенная связь", method: http.MethodPost, url: issueLinkURL, header: jsonHeader(), body: blocksLinkBody, wantAllowed: true},
 		{name: "связь отклонена по телу", method: http.MethodPost, url: issueLinkURL, header: jsonHeader(), body: linkBody(duplicateTypeRef, proj7790Ref, proj7791Ref)},
 	}
@@ -1163,7 +1442,7 @@ func expectForwarded(t *testing.T, nextTransport *mocks.MockRoundTripper, wantUR
 	})
 }
 
-func expectTokenOwnerLookup(t *testing.T, nextTransport *mocks.MockRoundTripper, wantURL string, status int, body io.ReadCloser) {
+func expectForwardedGet(t *testing.T, nextTransport *mocks.MockRoundTripper, wantURL string, status int, body io.ReadCloser) {
 	t.Helper()
 	nextTransport.EXPECT().RoundTrip(gomock.Any()).DoAndReturn(func(forwarded *http.Request) (*http.Response, error) {
 		require.Equal(t, http.MethodGet, forwarded.Method)

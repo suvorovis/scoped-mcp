@@ -48,19 +48,26 @@ const (
 	inwardIssueField  = "inwardIssue"
 	outwardIssueField = "outwardIssue"
 
-	createIssueRoute = "create issue"
-	updateIssueRoute = "update issue"
-	attachmentsRoute = "attachments"
-	commentRoute     = "comment"
-	issueLinkRoute   = "issueLink"
+	createIssueRoute   = "create issue"
+	updateIssueRoute   = "update issue"
+	attachmentsRoute   = "attachments"
+	commentRoute       = "comment"
+	updateCommentRoute = "update comment"
+	issueLinkRoute     = "issueLink"
 )
 
 var (
-	ErrForbidden          = errors.New("guard: forbidden")
-	ErrTokenOwnerResponse = errors.New("guard: token owner response could not be read")
+	ErrForbidden             = errors.New("guard: forbidden")
+	ErrTokenOwnerResponse    = errors.New("guard: token owner response could not be read")
+	ErrCommentAuthorResponse = errors.New("guard: comment author response could not be read")
 
 	errBodyTooLarge = errors.New("body exceeds the size limit")
 )
+
+type commentRef struct {
+	issueKey  string
+	commentID string
+}
 
 type (
 	allowedFields            map[string]struct{}
@@ -74,6 +81,7 @@ type Transport struct {
 	createIssueEnabled       bool
 	attachFilesEnabled       bool
 	addCommentEnabled        bool
+	updateCommentEnabled     bool
 	linkIssuesEnabled        bool
 	updateIssueEnabled       bool
 	scheme                   string
@@ -90,6 +98,8 @@ type Transport struct {
 	nextTransport            http.RoundTripper
 	tokenOwnerMu             sync.Mutex
 	tokenOwner               string
+	commentAuthorsMu         sync.Mutex
+	commentAuthors           map[commentRef]string
 }
 
 func New(cfg config.Config, nextTransport http.RoundTripper) (*Transport, error) {
@@ -102,6 +112,7 @@ func New(cfg config.Config, nextTransport http.RoundTripper) (*Transport, error)
 		createIssueEnabled:       cfg.Tools.CreateIssue,
 		attachFilesEnabled:       cfg.Tools.AttachFiles,
 		addCommentEnabled:        cfg.Tools.AddComment,
+		updateCommentEnabled:     cfg.Tools.UpdateComment,
 		linkIssuesEnabled:        cfg.Tools.LinkIssues,
 		updateIssueEnabled:       cfg.Tools.UpdateIssue,
 		scheme:                   base.Scheme,
@@ -116,6 +127,7 @@ func New(cfg config.Config, nextTransport http.RoundTripper) (*Transport, error)
 		linkTypes:                indexLinkTypes(cfg),
 		attachmentRules:          attachmentRulesOf(cfg.Attachments),
 		nextTransport:            nextTransport,
+		commentAuthors:           make(map[commentRef]string),
 	}, nil
 }
 
@@ -183,6 +195,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	issueKey, subresource, isIssuePath := t.splitIssuePath(req.URL.Path)
+	commentID, isCommentItem := splitCommentPath(subresource)
 	switch {
 	case req.Method == http.MethodPost && req.URL.Path == t.createIssuePath:
 		return t.forwardCreateIssue(req)
@@ -190,6 +203,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.forwardAttachment(req, issueKey)
 	case req.Method == http.MethodPost && isIssuePath && subresource == commentPathSuffix:
 		return t.forwardComment(req, issueKey)
+	case req.Method == http.MethodGet && isIssuePath && isCommentItem:
+		return t.forwardCommentLookup(req, issueKey, commentID)
+	case req.Method == http.MethodPut && isIssuePath && isCommentItem:
+		return t.forwardUpdateComment(req, issueKey, commentID)
 	case req.Method == http.MethodPost && req.URL.Path == t.issueLinkCreatePath:
 		return t.forwardIssueLink(req)
 	case req.Method == http.MethodPut && isIssuePath && subresource == "":
@@ -199,6 +216,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	default:
 		return nil, forbidden("%s %s", req.Method, req.URL.EscapedPath())
 	}
+}
+
+func splitCommentPath(subresource string) (string, bool) {
+	return strings.CutPrefix(subresource, commentPathSuffix+"/")
 }
 
 func (t *Transport) splitIssuePath(path string) (issueKey, subresource string, ok bool) {
@@ -369,19 +390,86 @@ func (t *Transport) forwardComment(req *http.Request, rawIssueKey string) (*http
 	if err != nil {
 		return nil, err
 	}
-	if err := checkCommentRequestBody(requestBody); err != nil {
+	if err := checkCommentRequestBody(commentRoute, requestBody); err != nil {
 		return nil, err
 	}
 	return t.forwardCheckedBody(req, requestBody)
 }
 
-func checkCommentRequestBody(requestBody []byte) error {
+func (t *Transport) checkUpdateCommentTarget(rawIssueKey, commentID string) error {
+	if !t.updateCommentEnabled {
+		return forbidden("%s: tools.update_comment is not enabled", updateCommentRoute)
+	}
+	if _, err := t.checkIssueProject(updateCommentRoute, rawIssueKey); err != nil {
+		return err
+	}
+	if !config.IsValidCommentID(commentID) {
+		return forbidden("%s: comment id %q", updateCommentRoute, commentID)
+	}
+	return nil
+}
+
+func (t *Transport) forwardCommentLookup(req *http.Request, rawIssueKey, commentID string) (*http.Response, error) {
+	if err := t.checkUpdateCommentTarget(rawIssueKey, commentID); err != nil {
+		return nil, err
+	}
+	if req.Body != nil && req.Body != http.NoBody {
+		return nil, forbidden("%s: body is not allowed for lookup", updateCommentRoute)
+	}
+	response, err := t.nextTransport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return response, nil
+	}
+	body, err := bufferResponseBody(response, ErrCommentAuthorResponse)
+	if err != nil {
+		return nil, err
+	}
+	t.rememberCommentAuthor(rawIssueKey, commentID, body)
+	return response, nil
+}
+
+func (t *Transport) forwardUpdateComment(req *http.Request, rawIssueKey, commentID string) (*http.Response, error) {
+	if err := t.checkUpdateCommentTarget(rawIssueKey, commentID); err != nil {
+		return nil, err
+	}
+	if err := t.checkCommentOwnedByTokenOwner(rawIssueKey, commentID); err != nil {
+		return nil, err
+	}
+	requestBody, err := readBody(req.Body, MaxBodyBytes)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCommentRequestBody(updateCommentRoute, requestBody); err != nil {
+		return nil, err
+	}
+	return t.forwardCheckedBody(req, requestBody)
+}
+
+func (t *Transport) checkCommentOwnedByTokenOwner(issueKey, commentID string) error {
+	tokenOwner := t.rememberedTokenOwner()
+	if tokenOwner == "" {
+		return forbidden("%s: before the token owner is known", updateCommentRoute)
+	}
+	author, ok := t.rememberedCommentAuthor(issueKey, commentID)
+	if !ok {
+		return forbidden("%s: before the comment author is known", updateCommentRoute)
+	}
+	if author != tokenOwner {
+		return forbidden("%s: comment %s author %s is not the token owner", updateCommentRoute, commentID, author)
+	}
+	return nil
+}
+
+func checkCommentRequestBody(route string, requestBody []byte) error {
 	commentText, err := soleString(requestBody, commentTextField)
 	if err != nil {
-		return forbidden("%s: request body: %v", commentRoute, err)
+		return forbidden("%s: request body: %v", route, err)
 	}
 	if strings.TrimSpace(commentText) == "" {
-		return forbidden("%s: %s is blank", commentRoute, commentTextField)
+		return forbidden("%s: %s is blank", route, commentTextField)
 	}
 	return nil
 }
@@ -502,12 +590,13 @@ func (t *Transport) forwardCheckedBody(req *http.Request, body []byte) (*http.Re
 	return t.nextTransport.RoundTrip(forwarded)
 }
 
+func (t *Transport) tokenOwnerLookupAllowed() bool {
+	return t.updateCommentEnabled || (t.createIssueEnabled && t.anyProjectAssignsToSelf)
+}
+
 func (t *Transport) forwardTokenOwnerLookup(req *http.Request) (*http.Response, error) {
-	if !t.createIssueEnabled {
-		return nil, forbidden("token owner lookup: tools.create_issue is not enabled")
-	}
-	if !t.anyProjectAssignsToSelf {
-		return nil, forbidden("token owner lookup: no project has assign_to_self")
+	if !t.tokenOwnerLookupAllowed() {
+		return nil, forbidden("token owner lookup: requires tools.update_comment or tools.create_issue with assign_to_self")
 	}
 	if req.Body != nil && req.Body != http.NoBody {
 		return nil, forbidden("token owner lookup: body is not allowed")
@@ -519,7 +608,7 @@ func (t *Transport) forwardTokenOwnerLookup(req *http.Request) (*http.Response, 
 	if response.StatusCode != http.StatusOK {
 		return response, nil
 	}
-	body, err := bufferResponseBody(response)
+	body, err := bufferResponseBody(response, ErrTokenOwnerResponse)
 	if err != nil {
 		return nil, err
 	}
@@ -527,16 +616,45 @@ func (t *Transport) forwardTokenOwnerLookup(req *http.Request) (*http.Response, 
 	return response, nil
 }
 
-func bufferResponseBody(response *http.Response) ([]byte, error) {
+func bufferResponseBody(response *http.Response, errResponse error) ([]byte, error) {
 	originalBody := response.Body
 	defer func() { _ = originalBody.Close() }()
 	body, err := readLimited(originalBody, MaxBodyBytes)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrTokenOwnerResponse, err)
+		return nil, fmt.Errorf("%w: %w", errResponse, err)
 	}
 	response.Body = io.NopCloser(bytes.NewReader(body))
 	response.ContentLength = int64(len(body))
 	return body, nil
+}
+
+func (t *Transport) rememberCommentAuthor(issueKey, commentID string, body []byte) {
+	author, ok := decodeCommentAuthorName(body)
+	if !ok {
+		return
+	}
+	t.commentAuthorsMu.Lock()
+	defer t.commentAuthorsMu.Unlock()
+	t.commentAuthors[commentRef{issueKey: issueKey, commentID: commentID}] = author
+}
+
+func decodeCommentAuthorName(body []byte) (string, bool) {
+	var comment struct {
+		Author struct {
+			Name string `json:"name"`
+		} `json:"author"`
+	}
+	if err := json.Unmarshal(body, &comment); err != nil {
+		return "", false
+	}
+	return comment.Author.Name, comment.Author.Name != ""
+}
+
+func (t *Transport) rememberedCommentAuthor(issueKey, commentID string) (string, bool) {
+	t.commentAuthorsMu.Lock()
+	defer t.commentAuthorsMu.Unlock()
+	author, ok := t.commentAuthors[commentRef{issueKey: issueKey, commentID: commentID}]
+	return author, ok
 }
 
 func (t *Transport) rememberTokenOwner(body []byte) {

@@ -3,6 +3,7 @@ package jira
 //go:generate go tool mockgen -destination=mocks/mock_creator.go -package=mocks scoped-mcp/mcp-jira/jira Creator
 //go:generate go tool mockgen -destination=mocks/mock_attacher.go -package=mocks scoped-mcp/mcp-jira/jira Attacher
 //go:generate go tool mockgen -destination=mocks/mock_commenter.go -package=mocks scoped-mcp/mcp-jira/jira Commenter
+//go:generate go tool mockgen -destination=mocks/mock_comment_updater.go -package=mocks scoped-mcp/mcp-jira/jira CommentUpdater
 //go:generate go tool mockgen -destination=mocks/mock_linker.go -package=mocks scoped-mcp/mcp-jira/jira Linker
 //go:generate go tool mockgen -destination=mocks/mock_updater.go -package=mocks scoped-mcp/mcp-jira/jira Updater
 
@@ -48,14 +49,17 @@ const (
 )
 
 var (
-	ErrUnauthorized       = errors.New("jira: 401 Unauthorized: the token has expired or was revoked; issue a new personal access token and save it with mcp-jira token or set MCP_JIRA_TOKEN")
-	ErrMaybeCreated       = errors.New("jira: the request was sent but Jira did not confirm the creation; the issue may have been created, check Jira before retrying")
-	ErrUnexpectedResponse = errors.New("jira: the issue was created (201) but its key could not be read from the response; find it in Jira, do not retry")
-	ErrTokenOwnerUnknown  = errors.New("jira: could not determine the token owner to assign the issue to; the issue was not created, it is safe to retry")
-	ErrAttachUnconfirmed  = errors.New("jira: the file was sent but Jira did not confirm the attachment; the file may have been attached, check the issue before retrying")
-	ErrCommentUnconfirmed = errors.New("jira: the comment was sent but Jira did not confirm it; the comment may have been added, check the issue before retrying")
-	ErrLinkUnconfirmed    = errors.New("jira: the link was sent but Jira did not confirm it; the link may have been created, check the issue before retrying")
-	ErrUpdateUnconfirmed  = errors.New("jira: the update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry")
+	ErrUnauthorized             = errors.New("jira: 401 Unauthorized: the token has expired or was revoked; issue a new personal access token and save it with mcp-jira token or set MCP_JIRA_TOKEN")
+	ErrMaybeCreated             = errors.New("jira: the request was sent but Jira did not confirm the creation; the issue may have been created, check Jira before retrying")
+	ErrUnexpectedResponse       = errors.New("jira: the issue was created (201) but its key could not be read from the response; find it in Jira, do not retry")
+	ErrTokenOwnerUnknown        = errors.New("jira: could not determine the token owner to assign the issue to; the issue was not created, it is safe to retry")
+	ErrAttachUnconfirmed        = errors.New("jira: the file was sent but Jira did not confirm the attachment; the file may have been attached, check the issue before retrying")
+	ErrCommentUnconfirmed       = errors.New("jira: the comment was sent but Jira did not confirm it; the comment may have been added, check the issue before retrying")
+	ErrCommentAuthorUnknown     = errors.New("jira: could not verify the comment author; the comment was not updated, it is safe to retry")
+	ErrCommentNotOwn            = errors.New("jira: comment belongs to another user, only your own comments can be updated")
+	ErrCommentUpdateUnconfirmed = errors.New("jira: the comment update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry")
+	ErrLinkUnconfirmed          = errors.New("jira: the link was sent but Jira did not confirm it; the link may have been created, check the issue before retrying")
+	ErrUpdateUnconfirmed        = errors.New("jira: the update was sent but Jira did not confirm it; the update is idempotent, it is safe to retry")
 )
 
 type FieldValue struct {
@@ -101,6 +105,10 @@ type Comment struct {
 
 type Commenter interface {
 	AddComment(ctx context.Context, issueKey, text string) (Comment, error)
+}
+
+type CommentUpdater interface {
+	UpdateComment(ctx context.Context, issueKey, commentID, text string) (Comment, error)
 }
 
 type LinkRequest struct {
@@ -163,11 +171,12 @@ func New(baseURL, token string, transport http.RoundTripper) *Client {
 }
 
 var (
-	_ Creator   = (*Client)(nil)
-	_ Attacher  = (*Client)(nil)
-	_ Commenter = (*Client)(nil)
-	_ Linker    = (*Client)(nil)
-	_ Updater   = (*Client)(nil)
+	_ Creator        = (*Client)(nil)
+	_ Attacher       = (*Client)(nil)
+	_ Commenter      = (*Client)(nil)
+	_ CommentUpdater = (*Client)(nil)
+	_ Linker         = (*Client)(nil)
+	_ Updater        = (*Client)(nil)
 )
 
 func IssueURL(baseURL, issueKey string) string {
@@ -293,6 +302,81 @@ func commentBrowseURL(baseURL, issueKey, commentID string) string {
 	return IssueURL(baseURL, issueKey) + "?focusedCommentId=" + url.QueryEscape(commentID) + "#" + commentAnchor.EscapedFragment()
 }
 
+func commentItemPath(issueKey, commentID string) string {
+	return issuePath + "/" + url.PathEscape(issueKey) + commentPathSuffix + "/" + url.PathEscape(commentID)
+}
+
+func (c *Client) UpdateComment(ctx context.Context, issueKey, commentID, text string) (Comment, error) {
+	tokenOwner, err := c.resolveTokenOwner(ctx, commentAuthorUnknown)
+	if err != nil {
+		return Comment{}, err
+	}
+	author, err := c.fetchCommentAuthor(ctx, issueKey, commentID)
+	if err != nil {
+		return Comment{}, err
+	}
+	if author != tokenOwner {
+		return Comment{}, fmt.Errorf("%w: comment %s is authored by %s", ErrCommentNotOwn, commentID, author)
+	}
+	requestBody, err := json.Marshal(map[string]string{commentTextField: text})
+	if err != nil {
+		return Comment{}, fmt.Errorf("jira: encode comment: %w", err)
+	}
+	httpRequest, err := c.newRequest(ctx, http.MethodPut, commentItemPath(issueKey, commentID), bytes.NewReader(requestBody))
+	if err != nil {
+		return Comment{}, err
+	}
+	httpRequest.Header.Set("Content-Type", "application/json")
+
+	if err := c.doIgnoringResponseBody(httpRequest, http.StatusOK, commentUpdateUnconfirmed); err != nil {
+		return Comment{}, err
+	}
+	return Comment{ID: commentID, URL: commentBrowseURL(c.baseURL, issueKey, commentID)}, nil
+}
+
+func (c *Client) fetchCommentAuthor(ctx context.Context, issueKey, commentID string) (string, error) {
+	httpRequest, err := c.newRequest(ctx, http.MethodGet, commentItemPath(issueKey, commentID), nil)
+	if err != nil {
+		return "", err
+	}
+	response, err := c.httpClient.Do(httpRequest)
+	if err != nil {
+		return "", wrapUnlessForbidden(err, commentAuthorUnknown)
+	}
+	defer func() { _ = response.Body.Close() }()
+	switch {
+	case response.StatusCode == http.StatusOK:
+		return readCommentAuthorName(response.Body)
+	case response.StatusCode == http.StatusUnauthorized:
+		return "", ErrUnauthorized
+	case isSuccess(response.StatusCode):
+		return "", commentAuthorUnknown(fmt.Errorf("unexpected status %d", response.StatusCode))
+	case response.StatusCode >= http.StatusInternalServerError:
+		return "", commentAuthorUnknown(statusError(response))
+	default:
+		return "", statusError(response)
+	}
+}
+
+func readCommentAuthorName(body io.Reader) (string, error) {
+	responseBody, err := readResponseBody(body)
+	if err != nil {
+		return "", commentAuthorUnknown(err)
+	}
+	var comment struct {
+		Author struct {
+			Name string `json:"name"`
+		} `json:"author"`
+	}
+	if err := json.Unmarshal(responseBody, &comment); err != nil {
+		return "", commentAuthorUnknown(err)
+	}
+	if comment.Author.Name == "" {
+		return "", commentAuthorUnknown(errors.New("no author name in the response"))
+	}
+	return comment.Author.Name, nil
+}
+
 func (c *Client) LinkIssues(ctx context.Context, request LinkRequest) error {
 	inwardIssueKey, outwardIssueKey := linkEnds(request)
 	requestBody, err := json.Marshal(map[string]map[string]string{
@@ -309,7 +393,7 @@ func (c *Client) LinkIssues(ctx context.Context, request LinkRequest) error {
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
 
-	return c.doWithoutResponseBody(httpRequest, http.StatusCreated, linkUnconfirmed)
+	return c.doIgnoringResponseBody(httpRequest, http.StatusCreated, linkUnconfirmed)
 }
 
 func (c *Client) UpdateIssue(ctx context.Context, request UpdateRequest) error {
@@ -324,10 +408,10 @@ func (c *Client) UpdateIssue(ctx context.Context, request UpdateRequest) error {
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
 
-	return c.doWithoutResponseBody(httpRequest, http.StatusNoContent, updateUnconfirmed)
+	return c.doIgnoringResponseBody(httpRequest, http.StatusNoContent, updateUnconfirmed)
 }
 
-func (c *Client) doWithoutResponseBody(httpRequest *http.Request, successStatus int, unconfirmed func(error) error) error {
+func (c *Client) doIgnoringResponseBody(httpRequest *http.Request, successStatus int, unconfirmed func(error) error) error {
 	response, err := c.httpClient.Do(httpRequest)
 	if err != nil {
 		return wrapUnlessForbidden(err, unconfirmed)
@@ -431,6 +515,14 @@ func commentUnconfirmed(err error) error {
 	return fmt.Errorf("%w: %w", ErrCommentUnconfirmed, err)
 }
 
+func commentAuthorUnknown(err error) error {
+	return fmt.Errorf("%w: %w", ErrCommentAuthorUnknown, err)
+}
+
+func commentUpdateUnconfirmed(err error) error {
+	return fmt.Errorf("%w: %w", ErrCommentUpdateUnconfirmed, err)
+}
+
 func linkUnconfirmed(err error) error {
 	return fmt.Errorf("%w: %w", ErrLinkUnconfirmed, err)
 }
@@ -447,7 +539,7 @@ func (c *Client) assigneeFor(ctx context.Context, request CreateRequest) (string
 	if !request.AssignToSelf {
 		return "", nil
 	}
-	return c.resolveTokenOwner(ctx)
+	return c.resolveTokenOwner(ctx, tokenOwnerUnknown)
 }
 
 func encodeCreateIssueBody(request CreateRequest, assignee string) ([]byte, error) {
@@ -469,13 +561,13 @@ func encodeCreateIssueBody(request CreateRequest, assignee string) ([]byte, erro
 	return requestBody, nil
 }
 
-func (c *Client) resolveTokenOwner(ctx context.Context) (string, error) {
+func (c *Client) resolveTokenOwner(ctx context.Context, wrapUnknown func(error) error) (string, error) {
 	c.tokenOwnerMu.Lock()
 	defer c.tokenOwnerMu.Unlock()
 	if c.cachedTokenOwner != "" {
 		return c.cachedTokenOwner, nil
 	}
-	fetched, err := c.fetchTokenOwner(ctx)
+	fetched, err := c.fetchTokenOwner(ctx, wrapUnknown)
 	if err != nil {
 		return "", err
 	}
@@ -483,39 +575,39 @@ func (c *Client) resolveTokenOwner(ctx context.Context) (string, error) {
 	return fetched, nil
 }
 
-func (c *Client) fetchTokenOwner(ctx context.Context) (string, error) {
+func (c *Client) fetchTokenOwner(ctx context.Context, wrapUnknown func(error) error) (string, error) {
 	httpRequest, err := c.newRequest(ctx, http.MethodGet, tokenOwnerPath, nil)
 	if err != nil {
 		return "", err
 	}
 	response, err := c.httpClient.Do(httpRequest)
 	if err != nil {
-		return "", wrapUnlessForbidden(err, tokenOwnerUnknown)
+		return "", wrapUnlessForbidden(err, wrapUnknown)
 	}
 	defer func() { _ = response.Body.Close() }()
 	switch response.StatusCode {
 	case http.StatusOK:
-		return readTokenOwnerName(response.Body)
+		return readTokenOwnerName(response.Body, wrapUnknown)
 	case http.StatusUnauthorized:
 		return "", ErrUnauthorized
 	default:
-		return "", tokenOwnerUnknown(statusError(response))
+		return "", wrapUnknown(statusError(response))
 	}
 }
 
-func readTokenOwnerName(body io.Reader) (string, error) {
+func readTokenOwnerName(body io.Reader, wrapUnknown func(error) error) (string, error) {
 	responseBody, err := readResponseBody(body)
 	if err != nil {
-		return "", tokenOwnerUnknown(err)
+		return "", wrapUnknown(err)
 	}
 	var tokenOwner struct {
 		Name string `json:"name"`
 	}
 	if err := json.Unmarshal(responseBody, &tokenOwner); err != nil {
-		return "", tokenOwnerUnknown(err)
+		return "", wrapUnknown(err)
 	}
 	if tokenOwner.Name == "" {
-		return "", tokenOwnerUnknown(errors.New("no name in the response"))
+		return "", wrapUnknown(errors.New("no name in the response"))
 	}
 	return tokenOwner.Name, nil
 }
